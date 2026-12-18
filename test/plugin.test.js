@@ -1,0 +1,168 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { Readable } from 'node:stream';
+import { apply, Config, name as pluginName } from '../index.js';
+import { tempDir } from './helpers.js';
+
+const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6 };
+
+function harness({ values = initial, editorFail = false, credentialFail = false } = {}) {
+  const dir = tempDir();
+  const valuesNow = { ...values };
+  const refs = {};
+  for (const key of Object.keys(initial)) refs[key] = { get() { return valuesNow[key]; } };
+  const records = new Map();
+  const state = { dir, refs, values: valuesNow, records, routes: [], editorFail, credentialFail, edits: 0 };
+  const credentials = {
+    async readRecord(key) { return records.get(key); },
+    async modifyRecord(key, mutate) { if (state.credentialFail) throw new Error('模拟凭据库不可写'); const next = await mutate(records.get(key)); if (next !== undefined) records.set(key, next); return next; },
+    async deleteRecord(key) { if (state.credentialFail) throw new Error('模拟凭据库不可写'); records.delete(key); },
+  };
+  const editor = {
+    async edit(entry, change) {
+      if (state.editorFail) throw new Error('模拟配置写入被拒绝');
+      const next = change({ ...valuesNow });
+      for (const key of Object.keys(initial)) {
+        if (refs[key] && next[key] !== undefined) valuesNow[key] = next[key];
+      }
+      state.edits += 1;
+    },
+  };
+  const ctx = {
+    fiber: { entry: { id: 'dsh-deepdeep-bot' } },
+    get(name) {
+      if (name === 'profileContext') return { dir };
+      if (name === 'credentials') return credentials;
+      if (name === 'configEditor') return editor;
+      if (name === 'webServer') return webServer;
+      return undefined;
+    },
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') state.dispose = dispose; },
+    inject(names, callback) { callback({ webServer, get: ctx.get, effect(fn) { const dispose = fn(); state.routeDispose = dispose; } }); },
+  };
+  const webServer = { register(route) { state.routes.push(route); return () => { state.routes = state.routes.filter((item) => item !== route); }; } };
+  apply(ctx, refs);
+  state.ctx = ctx;
+  state.close = () => { state.routeDispose?.(); state.dispose?.(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} };
+  return state;
+}
+
+async function call(h, action, payload = {}) {
+  assert.equal(h.routes.length, 1);
+  const route = h.routes[0];
+  assert.equal(route.path, '/__dsh_deepdeep_bot/rpc');
+  assert.equal(route.auth, 'required');
+  const req = Readable.from([Buffer.from(JSON.stringify({ action, payload }))]);
+  req.method = 'POST';
+  return await new Promise((resolve, reject) => {
+    const res = {
+      statusCode: 0, writableEnded: false, headers: {},
+      setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+      end(body) { this.writableEnded = true; try { resolve({ status: this.statusCode, headers: this.headers, body: JSON.parse(body) }); } catch (error) { reject(error); } },
+    };
+    Promise.resolve(route.handler(req, res)).catch(reject);
+  });
+}
+
+test('host bundle registers authenticated RPC and saves settings/token without leaking token', async () => {
+  assert.equal(pluginName, 'dsh-deepdeep-bot');
+  const h = harness();
+  try {
+    const off = await call(h, 'getState');
+    assert.equal(off.body.ok, true);
+    assert.equal(off.body.data.runtime.status, 'stopped');
+    assert.equal(off.body.data.tokenConfigured, false);
+    const saved = await call(h, 'save', { config: { ...initial, persona: '新人设内容', probabilityPercent: 12 }, accessToken: 'super-secret-token' });
+    assert.equal(saved.body.ok, true, JSON.stringify(saved.body));
+    assert.equal(saved.body.data.tokenConfigured, true);
+    assert.equal(saved.body.data.config.persona, '新人设内容');
+    assert.equal(saved.body.data.config.probabilityPercent, 12);
+    assert.equal(h.values.persona, '新人设内容');
+    assert.equal(h.edits, 1);
+    assert.deepEqual(h.records.get('qq-group-bot/onebot-token'), { kind: 'grant', payload: { version: 1, token: 'super-secret-token' } });
+    for (const view of [saved.body, (await call(h, 'getState')).body]) assert.equal(JSON.stringify(view).includes('super-secret-token'), false);
+    // Keeping the existing token when accessToken is omitted still authorizes a non-loopback gateway.
+    const remote = await call(h, 'save', { config: { ...initial, persona: '新人设内容', probabilityPercent: 12, gatewayUrl: 'wss://bot.example.test/onebot' } });
+    assert.equal(remote.body.ok, true, JSON.stringify(remote.body));
+    assert.equal(remote.body.data.tokenConfigured, true);
+    // Clearing token with non-loopback endpoint is rejected before changing configuration.
+    const badClear = await call(h, 'save', { config: { ...initial, persona: '不应写入', gatewayUrl: 'wss://bot.example.test/onebot' }, clearToken: true });
+    assert.equal(badClear.body.ok, false);
+    assert.equal(badClear.body.error.field, 'accessToken');
+    assert.equal(h.values.persona, '新人设内容');
+    assert.ok(h.records.has('qq-group-bot/onebot-token'));
+    // Clearing on loopback removes the record.
+    const cleared = await call(h, 'save', { config: { ...initial, persona: '新人设内容', probabilityPercent: 12 }, clearToken: true });
+    assert.equal(cleared.body.ok, true, JSON.stringify(cleared.body));
+    assert.equal(cleared.body.data.tokenConfigured, false);
+    assert.equal(h.records.has('qq-group-bot/onebot-token'), false);
+  } finally { h.close(); }
+});
+
+test('host save failures are explicit, keep settings untouched, and roll back a newly written token if config commit fails', async () => {
+  const h = harness();
+  try {
+    const first = await call(h, 'save', { config: { ...initial, persona: '第一版' }, accessToken: 'old-token' });
+    assert.equal(first.body.ok, true);
+    // Validation error.
+    const invalid = await call(h, 'save', { config: { ...initial, persona: '   ' }, accessToken: 'should-not-write' });
+    assert.equal(invalid.body.ok, false);
+    assert.equal(invalid.body.error.code, 'VALIDATION');
+    assert.equal(invalid.body.error.field, 'persona');
+    assert.match(invalid.body.error.message, /人设/);
+    assert.equal(h.values.persona, '第一版');
+    assert.equal(h.records.get('qq-group-bot/onebot-token').payload.token, 'old-token');
+    // Credential write failure happens before the config edit.
+    h.credentialFail = true;
+    const noCred = await call(h, 'save', { config: { ...initial, persona: '第二版' }, accessToken: 'new-token' });
+    h.credentialFail = false;
+    assert.equal(noCred.body.ok, false);
+    assert.equal(noCred.body.error.code, 'CREDENTIAL_SAVE');
+    assert.equal(h.values.persona, '第一版');
+    assert.equal(h.records.get('qq-group-bot/onebot-token').payload.token, 'old-token');
+    // Editor rejects after token was changed: report failure and restore the old credential, never claim saved.
+    h.editorFail = true;
+    const rejected = await call(h, 'save', { config: { ...initial, persona: '第二版' }, accessToken: 'new-token' });
+    h.editorFail = false;
+    assert.equal(rejected.body.ok, false);
+    assert.equal(rejected.body.error.code, 'SAVE_FAILED');
+    assert.match(rejected.body.error.message, /配置保存失败/);
+    assert.equal(h.values.persona, '第一版');
+    assert.equal(h.records.get('qq-group-bot/onebot-token').payload.token, 'old-token');
+    const state = await call(h, 'getState');
+    assert.equal(state.body.data.config.persona, '第一版');
+    assert.equal(state.body.data.tokenConfigured, true);
+  } finally { h.close(); }
+});
+
+test('removing active groups requires explicit confirmation; start without model reports runtime error without throwing RPC', async () => {
+  const h = harness({ values: { ...initial, activeGroups: ['90001', '90002'] } });
+  try {
+    const pending = await call(h, 'save', { config: { ...initial, activeGroups: ['90001'] } });
+    assert.equal(pending.body.ok, false);
+    assert.equal(pending.body.error.code, 'CONFIRM_PURGE');
+    assert.deepEqual(pending.body.error.groups, ['90002']);
+    assert.deepEqual(h.values.activeGroups, ['90001', '90002']);
+    const confirmed = await call(h, 'save', { config: { ...initial, activeGroups: ['90001'] }, confirmPurge: true });
+    assert.equal(confirmed.body.ok, true, JSON.stringify(confirmed.body));
+    assert.deepEqual(h.values.activeGroups, ['90001']);
+    const started = await call(h, 'start');
+    assert.equal(started.status, 200);
+    assert.equal(started.body.ok, true);
+    assert.equal(started.body.data.ok, false);
+    assert.equal(started.body.data.state.runtime.status, 'error');
+    assert.equal(started.body.data.error.kind, 'model');
+    assert.match(started.body.data.error.message, /模型/);
+    const dismissed = await call(h, 'dismissError');
+    assert.equal(dismissed.body.data.runtime.status, 'stopped');
+    const stopped = await call(h, 'stop');
+    assert.equal(stopped.body.ok, true);
+    assert.equal(stopped.body.data.ok, true);
+    assert.equal(stopped.body.data.state.runtime.status, 'stopped');
+    const unknown = await call(h, 'nonsense');
+    assert.equal(unknown.body.ok, false);
+    assert.equal(unknown.body.error.code, 'UNKNOWN_ACTION');
+    assert.ok(['function', 'object'].includes(typeof Config));
+  } finally { h.close(); }
+});

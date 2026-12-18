@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-deepdeep-bot
+      name: 'dsh-deepdeep-bot'
+      config: {}

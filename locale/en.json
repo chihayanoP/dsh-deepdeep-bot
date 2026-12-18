@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "QQ group auto-reply bot",
+    "description": "Connects to QQ through a local NapCat OneBot v11 gateway and speaks in character only in explicitly allowlisted groups, with a sidebar settings panel, DSH credential storage, persistent per-group memory, and save/runtime error feedback.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,722 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-deepdeep-bot',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const { useState, useEffect, useRef, useCallback } = React;
+    const PACKAGE_ID = 'dsh-deepdeep-bot';
+    const PANEL_ID = 'dsh-deepdeep-bot';
+    const RPC_PATH = '/__dsh_deepdeep_bot/rpc';
+
+    async function rpc(action, payload = {}) {
+      let response;
+      try {
+        response = await fetch(RPC_PATH, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action, payload }),
+        });
+      } catch (error) {
+        const network = new Error('无法连接机器人插件的后台服务，请确认插件仍在运行');
+        network.code = 'NETWORK';
+        throw network;
+      }
+      let body;
+      try { body = await response.json(); } catch { throw new Error(`插件后台返回了无法解析的响应（HTTP ${response.status}）`); }
+      if (!body || body.ok !== true) {
+        const error = new Error(body?.error?.message || `操作失败（HTTP ${response.status}）`);
+        error.code = body?.error?.code || 'RPC';
+        error.field = body?.error?.field;
+        error.extra = body?.error || {};
+        throw error;
+      }
+      return body.data;
+    }
+
+    function formatTime(ms) {
+      if (!Number.isFinite(ms)) return '—';
+      try { return new Date(ms).toLocaleString('zh-CN', { hour12: false }); } catch { return new Date(ms).toISOString(); }
+    }
+
+    function formatShortTime(ms) {
+      if (!Number.isFinite(ms)) return '—';
+      const d = new Date(ms);
+      const p = (n) => String(n).padStart(2, '0');
+      return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+
+    function fromConfig(config) {
+      return {
+        botQQ: config.botQQ || '',
+        gatewayUrl: config.gatewayUrl || 'ws://127.0.0.1:3001',
+        activeGroups: Array.isArray(config.activeGroups) ? [...config.activeGroups] : [],
+        botNames: Array.isArray(config.botNames) ? [...config.botNames] : [],
+        persona: config.persona || '',
+        probabilityPercent: config.probabilityPercent ?? 5,
+        cooldownSeconds: config.cooldownSeconds ?? 60,
+        hourlyLimit: config.hourlyLimit ?? 6,
+      };
+    }
+
+    const ERROR_LABELS = { gateway: '连接异常', model: '生成失败', output: '输出不可用', send: '发送失败', memory: '记忆异常', config: '配置异常', credentials: '凭据异常', internal: '内部异常' };
+    const STATUS_LABELS = { stopped: '已停止', connecting: '连接中', running: '运行中', error: '异常' };
+
+    function BotMark({ size = 24 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, className: 'qqbot-mark' },
+        h('path', { d: 'M4.5 6.5h15a2 2 0 0 1 2 2v7.2a2 2 0 0 1-2 2H11l-4.2 2.8.4-2.8H4.5a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2Z' }),
+        h('path', { d: 'M12 3.2v3' }),
+        h('circle', { cx: 12, cy: 2.4, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+        h('circle', { cx: 8.2, cy: 12.1, r: 1.15, fill: 'currentColor', stroke: 'none' }),
+        h('circle', { cx: 15.8, cy: 12.1, r: 1.15, fill: 'currentColor', stroke: 'none' }),
+        h('path', { d: 'M9.2 15.3c1.6 1.1 4 1.1 5.6 0' }),
+      );
+    }
+
+    function SidebarEntry(owner = {}) {
+      return h('span', { className: 'qqbot-side-entry', style: { opacity: owner.active ? 1 : 0.76 } }, h(BotMark, { size: owner.size ?? 18 }));
+    }
+
+    function Section({ index, title, description, children }) {
+      return h('section', { className: 'qqbot-card' },
+        h('div', { className: 'qqbot-section-head' },
+          h('span', { className: 'qqbot-step', 'aria-hidden': true }, String(index).padStart(2, '0')),
+          h('div', null, h('h2', { className: 'qqbot-section-title' }, title), description ? h('p', { className: 'qqbot-section-desc' }, description) : null),
+        ),
+        h('div', { className: 'qqbot-section-body' }, children),
+      );
+    }
+
+    function Field({ id, label, hint, children, wide = false }) {
+      return h('div', { className: `qqbot-field${wide ? ' qqbot-field-wide' : ''}` },
+        h('label', { htmlFor: id, className: 'qqbot-label' }, label),
+        children,
+        hint ? h('div', { className: 'qqbot-hint' }, hint) : null,
+      );
+    }
+
+    function Panel() {
+      const [state, setState] = useState(null);
+      const [draft, setDraft] = useState(null);
+      const [tokenInput, setTokenInput] = useState('');
+      const [clearToken, setClearToken] = useState(false);
+      const [manualGroup, setManualGroup] = useState('');
+      const [dirty, setDirty] = useState(false);
+      const [busy, setBusy] = useState('');
+      const [toast, setToast] = useState(null);
+      const [saveError, setSaveError] = useState(null);
+      const [expanded, setExpanded] = useState({});
+      const [modal, setModal] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const toastTimer = useRef(null);
+      const initialized = useRef(false);
+      const dirtyRef = useRef(false);
+      const modalCancelRef = useRef(null);
+
+      const notify = useCallback((kind, message) => {
+        if (toastTimer.current) clearTimeout(toastTimer.current);
+        setToast({ kind, message });
+        toastTimer.current = setTimeout(() => setToast(null), kind === 'success' ? 4200 : 9000);
+      }, []);
+
+      const initialize = useCallback((serverState) => {
+        if (initialized.current) return;
+        initialized.current = true;
+        setState(serverState);
+        setDraft(fromConfig(serverState.config));
+      }, []);
+
+      const load = useCallback(async () => {
+        setLoading(true);
+        try {
+          const next = await rpc('getState');
+          initialize(next);
+          setState(next);
+        } catch (error) {
+          notify('error', error.message);
+        } finally { setLoading(false); }
+      }, [initialize, notify]);
+
+      useEffect(() => { void load(); }, [load]);
+
+      useEffect(() => {
+        const timer = setInterval(() => {
+          if (document.hidden || busy) return;
+          rpc('getState').then((next) => { initialize(next); setState(next); }).catch(() => {});
+        }, 2000);
+        return () => clearInterval(timer);
+      }, [busy, initialize]);
+
+      useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+
+      useEffect(() => {
+        if (!modal) return undefined;
+        const onKey = (event) => { if (event.key === 'Escape' && busy !== 'modal') setModal(null); };
+        window.addEventListener('keydown', onKey);
+        const focusTimer = setTimeout(() => modalCancelRef.current?.focus?.(), 20);
+        return () => { window.removeEventListener('keydown', onKey); clearTimeout(focusTimer); };
+      }, [modal, busy]);
+
+      const markDirty = (nextDirty = true) => { dirtyRef.current = nextDirty; setDirty(nextDirty); };
+
+      const patchDraft = (patch) => {
+        dirtyRef.current = true;
+        setDirty(true);
+        // Keep an error visible until the user edits the field that caused it (or starts another save).
+        setSaveError((previous) => previous && previous.field && Object.prototype.hasOwnProperty.call(patch, previous.field) ? null : previous);
+        setDraft((prev) => ({ ...prev, ...patch }));
+      };
+
+      const onTokenChange = (value) => {
+        setTokenInput(value);
+        dirtyRef.current = true;
+        setDirty(true);
+        setSaveError((previous) => previous?.field === 'accessToken' ? null : previous);
+      };
+
+      async function handleSave(confirmPurge = false) {
+        if (!draft || busy) return;
+        setBusy('save');
+        setSaveError(null);
+        const names = draft.botNames.map((name) => String(name ?? '').trim()).filter(Boolean);
+        const payload = { config: { ...draft, botNames: names }, clearToken, confirmPurge };
+        if (tokenInput.trim()) payload.accessToken = tokenInput.trim();
+        try {
+          const next = await rpc('save', payload);
+          setState(next);
+          setDraft(fromConfig(next.config));
+          setTokenInput('');
+          setClearToken(false);
+          dirtyRef.current = false;
+          setDirty(false);
+          setModal(null);
+          notify('success', '已保存，配置已持久化并生效');
+        } catch (error) {
+          if (error.code === 'CONFIRM_PURGE') {
+            setModal({
+              title: '移出活跃群并清除记忆？',
+              message: error.message,
+              groups: error.extra?.groups || [],
+              confirmLabel: '确认移出并保存',
+              danger: true,
+              action: 'save',
+            });
+          } else {
+            setSaveError({ message: error.message, field: error.field || null });
+            notify('error', `保存失败：${error.message}`);
+          }
+        } finally { setBusy(''); }
+      }
+
+      async function toggleRuntime() {
+        if (!state || busy) return;
+        setBusy('run');
+        try {
+          if (state.runtime.running) {
+            const result = await rpc('stop');
+            setState(result.state);
+            notify('success', '机器人已停止，配置与记忆仍保留');
+          } else {
+            const result = await rpc('start');
+            if (result.state) setState(result.state);
+            if (result.ok) notify('success', '机器人已启动并连接到 NapCat');
+            else notify('error', `启动失败：${result.error?.message || '未知错误'}`);
+          }
+        } catch (error) { notify('error', `运行操作失败：${error.message}`); }
+        finally { setBusy(''); }
+      }
+
+      async function dismissError() {
+        try { const next = await rpc('dismissError'); setState(next); } catch (error) { notify('error', error.message); }
+      }
+
+      async function refreshGroups() {
+        if (busy) return;
+        setBusy('groups');
+        try {
+          const result = await rpc('listGroups');
+          setState(result.state);
+          notify('success', `已从 NapCat 读取 ${result.groups.length} 个已加入的群，请勾选活跃群并保存`);
+        } catch (error) { notify('error', `读取群列表失败：${error.message}`); }
+        finally { setBusy(''); }
+      }
+
+      function toggleGroup(groupId) {
+        if (!draft) return;
+        const exists = draft.activeGroups.includes(groupId);
+        patchDraft({ activeGroups: exists ? draft.activeGroups.filter((id) => id !== groupId) : [...draft.activeGroups, groupId] });
+      }
+
+      function addManualGroup() {
+        const id = manualGroup.trim();
+        if (!/^[1-9]\d{4,14}$/.test(id)) { notify('error', '群号应为 5～15 位数字，且不能以 0 开头'); return; }
+        if (draft.activeGroups.includes(id)) { notify('info', '该群已经在活跃群列表中'); setManualGroup(''); return; }
+        patchDraft({ activeGroups: [...draft.activeGroups, id] });
+        setManualGroup('');
+      }
+
+      function setPrimaryName(value) {
+        const rest = Array.isArray(draft.botNames) ? draft.botNames.slice(1) : [];
+        patchDraft({ botNames: [value, ...rest] });
+      }
+
+      function setAlias(index, value) {
+        const names = Array.isArray(draft.botNames) && draft.botNames.length ? [...draft.botNames] : [''];
+        names[index] = value;
+        patchDraft({ botNames: names });
+      }
+
+      function addAlias() {
+        const names = Array.isArray(draft.botNames) && draft.botNames.length ? [...draft.botNames] : [''];
+        if (names.length >= 20) { notify('info', '名字和别名合计最多 20 个'); return; }
+        patchDraft({ botNames: [...names, ''] });
+      }
+
+      function removeAlias(index) {
+        const names = [...draft.botNames];
+        names.splice(index, 1);
+        patchDraft({ botNames: names });
+      }
+
+      async function toggleSummary(groupId) {
+        if (Object.prototype.hasOwnProperty.call(expanded, groupId)) {
+          setExpanded((prev) => { const next = { ...prev }; delete next[groupId]; return next; });
+          return;
+        }
+        setBusy(`detail-${groupId}`);
+        try {
+          const detail = await rpc('memoryDetail', { groupId });
+          setState(detail.state);
+          setExpanded((prev) => ({ ...prev, [groupId]: detail.summary || '（该群尚无长期摘要，目前只有近期原文）' }));
+        } catch (error) { notify('error', `读取摘要失败：${error.message}`); }
+        finally { setBusy(''); }
+      }
+
+      async function clearGroup(groupId) {
+        setBusy('modal');
+        try {
+          const next = await rpc('clearGroupMemory', { groupId });
+          setState(next);
+          setExpanded((prev) => { const after = { ...prev }; delete after[groupId]; return after; });
+          setModal(null);
+          notify('success', '已永久清空该群原文和长期摘要');
+        } catch (error) { notify('error', `清空失败：${error.message}`); setModal(null); }
+        finally { setBusy(''); }
+      }
+
+      async function clearAll() {
+        setBusy('modal');
+        try {
+          const next = await rpc('clearAllMemory');
+          setState(next);
+          setExpanded({});
+          setModal(null);
+          notify('success', '已永久清空当前机器人账号的全部群记忆');
+        } catch (error) { notify('error', `清空失败：${error.message}`); setModal(null); }
+        finally { setBusy(''); }
+      }
+
+      function confirmModal() {
+        if (!modal || busy === 'modal') return;
+        if (modal.action === 'save') { setModal(null); void handleSave(true); }
+        else if (modal.action === 'clearGroup') void clearGroup(modal.groupId);
+        else if (modal.action === 'clearAll') void clearAll();
+      }
+
+      if (!state || !draft) {
+        return h(React.Fragment, null, h('style', null, STYLES), h('div', { className: 'qqbot-root' }, h('div', { className: 'qqbot-shell qqbot-center' },
+          h('div', { className: 'qqbot-empty-icon' }, h(BotMark, { size: 34 })),
+          h('h1', { className: 'qqbot-title' }, 'QQ群自动发言机器人'),
+          h('p', { className: 'qqbot-muted' }, loading ? '正在加载配置与运行状态…' : '暂时无法读取插件状态'),
+          !loading ? h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-secondary', onClick: () => void load() }, '重试') : null,
+        )));
+      }
+
+      const runtime = state.runtime;
+      const err = runtime.lastError;
+      const tokenConfigured = state.tokenConfigured === true;
+      const disabledForm = busy === 'save';
+      const status = runtime.status;
+      const groupLabel = (id) => state.groups.find((item) => item.groupId === id)?.groupName || `群 ${id}`;
+      const catalogIds = new Set(state.groups.map((item) => item.groupId));
+      const names = Array.isArray(draft.botNames) && draft.botNames.length ? draft.botNames : [''];
+      const saved = state.config;
+      const missing = [];
+      if (!saved.botQQ) missing.push('机器人 QQ 号');
+      if (!String(saved.persona || '').trim()) missing.push('全局人设');
+      if (!Array.isArray(saved.botNames) || !saved.botNames.some((name) => String(name || '').trim())) missing.push('主名字');
+      if (!Array.isArray(saved.activeGroups) || saved.activeGroups.length === 0) missing.push('至少一个活跃群');
+      try {
+        const gateway = new URL(saved.gatewayUrl);
+        const local = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(gateway.hostname);
+        if ((gateway.protocol === 'wss:' || !local) && !tokenConfigured) missing.push('访问令牌');
+      } catch { missing.push('有效的网关地址'); }
+      const startBlocker = runtime.running ? null : dirty ? '请先保存当前修改，再启动机器人' : missing.length > 0 ? `启动前还需保存：${missing.join('、')}` : null;
+      const groupsBlocker = !saved.botQQ ? '请先保存机器人 QQ 号和网关地址，再读取已加入的群' : null;
+
+      return h(React.Fragment, null,
+        h('style', null, STYLES),
+        h('div', { className: 'qqbot-root' },
+          h('div', { className: 'qqbot-shell' },
+            h('header', { className: 'qqbot-header' },
+              h('div', { className: 'qqbot-title-wrap' },
+                h('div', { className: 'qqbot-logo' }, h(BotMark, { size: 30 })),
+                h('div', null,
+                  h('div', { className: 'qqbot-eyebrow' }, 'DSH PLUGIN · ONEBOT V11'),
+                  h('h1', { className: 'qqbot-title' }, 'QQ群自动发言机器人'),
+                  h('p', { className: 'qqbot-subtitle' }, '只在你选定的活跃群里，用你的人设自然地说话。'),
+                ),
+              ),
+              h('div', { className: `qqbot-status qqbot-status-${status}`, role: 'status', 'aria-live': 'polite' },
+                h('span', { className: 'qqbot-status-dot', 'aria-hidden': true }),
+                STATUS_LABELS[status] || status,
+              ),
+            ),
+
+            h('section', { className: 'qqbot-runtime-card' },
+              h('div', { className: 'qqbot-runtime-info' },
+                h('div', { className: 'qqbot-runtime-line' },
+                  h('strong', null, runtime.running ? '机器人正在后台运行' : '机器人当前没有运行'),
+                  runtime.identity ? h('span', { className: 'qqbot-chip' }, `${runtime.identity.nickname || 'QQ'} · ${runtime.identity.userId}`) : null,
+                ),
+                h('div', { className: 'qqbot-runtime-meta' },
+                  h('span', null, '默认模型：', h('b', null, runtime.model || '将在启动时读取 DSH 默认模型')),
+                  h('span', { className: 'qqbot-sep', 'aria-hidden': true }, '·'),
+                  h('span', null, runtime.running ? '运行状态不随重启保留，需手动再次启动' : startBlocker || '保存的账号、群、人设和记忆会持久保留'),
+                ),
+              ),
+              h('div', { className: 'qqbot-runtime-actions' },
+                h('button', { type: 'button', className: `qqbot-btn ${runtime.running ? 'qqbot-btn-secondary' : 'qqbot-btn-primary'}`, disabled: busy === 'run' || busy === 'save' || startBlocker !== null, title: startBlocker || undefined, onClick: () => void toggleRuntime() },
+                  busy === 'run' ? '处理中…' : runtime.running ? '停止运行' : '启动机器人'),
+              ),
+            ),
+
+            err ? h('div', { className: 'qqbot-alert', role: 'alert' },
+              h('div', { className: 'qqbot-alert-body' },
+                h('strong', null, `${ERROR_LABELS[err.kind] || '运行异常'}${err.groupId ? ` · ${groupLabel(err.groupId)}` : ''}`),
+                h('p', null, err.message),
+                h('small', null, formatTime(err.at)),
+              ),
+              h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-ghost', onClick: () => void dismissError() }, '关闭提示'),
+            ) : null,
+
+            h('div', { className: 'qqbot-form' },
+              h(Section, { index: 1, title: '接入与账号', description: '连接到本机 NapCat 的 OneBot v11 正向 WebSocket。令牌只保存在 DSH 凭据库，不会回显。' },
+                h('div', { className: 'qqbot-grid qqbot-grid-3' },
+                  h(Field, { id: 'qqbot-qq', label: '机器人 QQ 号', hint: '必须与 NapCat 当前登录的 QQ 一致，否则拒绝启动。' },
+                    h('input', { id: 'qqbot-qq', className: `qqbot-input${saveError?.field === 'botQQ' ? ' is-error' : ''}`, inputMode: 'numeric', autoComplete: 'off', placeholder: '例如 123456789', value: draft.botQQ, disabled: disabledForm, onChange: (event) => patchDraft({ botQQ: event.target.value }) }),
+                  ),
+                  h(Field, { id: 'qqbot-url', label: 'OneBot WebSocket 地址', hint: '默认 ws://127.0.0.1:3001；非本机或 wss:// 必须配置令牌。' },
+                    h('input', { id: 'qqbot-url', className: `qqbot-input${saveError?.field === 'gatewayUrl' ? ' is-error' : ''}`, spellCheck: false, autoComplete: 'off', placeholder: 'ws://127.0.0.1:3001', value: draft.gatewayUrl, disabled: disabledForm, onChange: (event) => patchDraft({ gatewayUrl: event.target.value }) }),
+                  ),
+                  h(Field, { id: 'qqbot-token', label: h('span', { className: 'qqbot-label-row' }, '访问令牌', tokenConfigured ? h('span', { className: 'qqbot-badge-success' }, '已安全保存') : h('span', { className: 'qqbot-badge-neutral' }, '未配置')), hint: tokenConfigured ? '留空则保持原令牌；填写新值可替换。' : '本机回环地址可留空；建议在 NapCat 中配置令牌。' },
+                    h('input', { id: 'qqbot-token', className: `qqbot-input${saveError?.field === 'accessToken' ? ' is-error' : ''}`, type: 'password', autoComplete: 'new-password', spellCheck: false, placeholder: tokenConfigured ? '••••••••  留空保持不变' : '输入访问令牌（可选）', value: tokenInput, disabled: disabledForm || clearToken, onChange: (event) => onTokenChange(event.target.value) }),
+                    tokenConfigured ? h('label', { className: 'qqbot-check qqbot-clear-token' }, h('input', { type: 'checkbox', checked: clearToken, disabled: disabledForm, onChange: (event) => { setClearToken(event.target.checked); if (event.target.checked) setTokenInput(''); markDirty(true); setSaveError((previous) => previous?.field === 'accessToken' ? null : previous); } }), '保存时清除已保存的访问令牌') : null,
+                  ),
+                ),
+              ),
+
+              h(Section, { index: 2, title: '人设与唤醒名字', description: '人设由所有活跃群共用。只有在文字里出现你保存的名字才算点名，不会自动跟随 QQ 昵称。' },
+                h(Field, { id: 'qqbot-persona', label: '全局人设', hint: '写清身份、性格、说话习惯和禁忌。模型每次生成都会遵循它；内容越具体，发言越稳定。' },
+                  h('textarea', { id: 'qqbot-persona', className: `qqbot-input qqbot-textarea${saveError?.field === 'persona' ? ' is-error' : ''}`, rows: 8, maxLength: 4000, placeholder: '例如：你是群里的热心技术宅「小深」，说话简短、友好，偶尔用一点冷幽默；不讨论政治，不替人做承诺，不泄露隐私……', value: draft.persona, disabled: disabledForm, onChange: (event) => patchDraft({ persona: event.target.value }) }),
+                  h('div', { className: 'qqbot-counter' }, `${[...(draft.persona || '')].length} / 4000`),
+                ),
+                h('div', { className: 'qqbot-names' },
+                  h(Field, { id: 'qqbot-primary-name', label: '主名字（必填）', hint: '至少 2 个字符。真正的 @机器人 始终有效，不依赖这里填写的名字。' },
+                    h('input', { id: 'qqbot-primary-name', className: `qqbot-input${saveError?.field === 'botNames' ? ' is-error' : ''}`, autoComplete: 'off', placeholder: '例如：小深', value: names[0] ?? '', disabled: disabledForm, onChange: (event) => setPrimaryName(event.target.value) }),
+                  ),
+                  h('div', { className: 'qqbot-alias-block' },
+                    h('div', { className: 'qqbot-label' }, '可选别名'),
+                    names.slice(1).map((alias, offset) => {
+                      const index = offset + 1;
+                      return h('div', { className: 'qqbot-alias-row', key: `alias-${index}` },
+                        h('input', { className: `qqbot-input${saveError?.field === 'botNames' ? ' is-error' : ''}`, 'aria-label': `别名 ${index}`, autoComplete: 'off', placeholder: `别名 ${index}，例如：深深`, value: alias, disabled: disabledForm, onChange: (event) => setAlias(index, event.target.value) }),
+                        h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-ghost qqbot-icon-btn', disabled: disabledForm, onClick: () => removeAlias(index), 'aria-label': `删除别名 ${index}`, title: '删除这个别名' }, '×'),
+                      );
+                    }),
+                    h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: disabledForm || names.length >= 20, onClick: addAlias }, '＋ 添加别名'),
+                  ),
+                ),
+              ),
+
+              h(Section, { index: 3, title: '发言规则', description: '真 @ 或被叫到名字时立即回应；普通消息按概率克制地插话。' },
+                h('div', { className: 'qqbot-grid qqbot-grid-3' },
+                  h(Field, { id: 'qqbot-prob', label: '普通消息接话概率', hint: '每条符合资格的普通消息独立抽取；填 0 可完全关闭普通插话。' },
+                    h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-prob', className: `qqbot-input${saveError?.field === 'probabilityPercent' ? ' is-error' : ''}`, type: 'number', min: 0, max: 100, step: 1, value: draft.probabilityPercent, disabled: disabledForm, onChange: (event) => patchDraft({ probabilityPercent: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '%')),
+                  ),
+                  h(Field, { id: 'qqbot-cooldown', label: '回复后的冷却时间', hint: '任一回复成功后，普通概率插话至少等待这么久；点名不受此限制。' },
+                    h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-cooldown', className: `qqbot-input${saveError?.field === 'cooldownSeconds' ? ' is-error' : ''}`, type: 'number', min: 0, max: 86400, step: 1, value: draft.cooldownSeconds, disabled: disabledForm, onChange: (event) => patchDraft({ cooldownSeconds: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '秒')),
+                  ),
+                  h(Field, { id: 'qqbot-hourly', label: '每小时普通插话上限', hint: '只统计普通概率插话，不含点名回应；填 0 表示不主动插话。' },
+                    h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-hourly', className: `qqbot-input${saveError?.field === 'hourlyLimit' ? ' is-error' : ''}`, type: 'number', min: 0, max: 1000, step: 1, value: draft.hourlyLimit, disabled: disabledForm, onChange: (event) => patchDraft({ hourlyLimit: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '条 / 小时')),
+                  ),
+                ),
+                h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '同群一次只生成一条；忙碌时再次被点名会合并成至多一次后续回复。冷却与小时计数在停止或重启后清零。'),
+              ),
+
+              h(Section, { index: 4, title: '活跃群白名单', description: '只对这里保存的群发言。其余群的消息在进入模型前丢弃，每次出站前还会再次校验。' },
+                h('div', { className: 'qqbot-group-tools' },
+                  h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-secondary', disabled: busy === 'groups' || disabledForm || groupsBlocker !== null, title: groupsBlocker || undefined, onClick: () => void refreshGroups() }, busy === 'groups' ? '正在读取…' : '从 NapCat 读取已加入的群'),
+                  h('div', { className: 'qqbot-manual-group' },
+                    h('input', { className: 'qqbot-input', inputMode: 'numeric', placeholder: '手动补填群号', 'aria-label': '手动补填群号', value: manualGroup, disabled: disabledForm, onChange: (event) => setManualGroup(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') { event.preventDefault(); addManualGroup(); } } }),
+                    h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: disabledForm, onClick: addManualGroup }, '添加群号'),
+                  ),
+                ),
+                state.groups.length > 0 ? h('div', { className: 'qqbot-group-list', role: 'group', 'aria-label': '机器人已加入的群' },
+                  state.groups.map((group) => {
+                    const checked = draft.activeGroups.includes(group.groupId);
+                    return h('label', { key: group.groupId, className: `qqbot-group-option${checked ? ' is-checked' : ''}` },
+                      h('input', { type: 'checkbox', checked, disabled: disabledForm, onChange: () => toggleGroup(group.groupId) }),
+                      h('span', { className: 'qqbot-group-copy' },
+                        h('strong', null, group.groupName || `群 ${group.groupId}`),
+                        h('small', null, `${group.groupId}${group.memberCount !== null ? ` · ${group.memberCount}${group.maxMemberCount ? ` / ${group.maxMemberCount}` : ''} 人` : ''}`),
+                      ),
+                    );
+                  }),
+                ) : h('div', { className: 'qqbot-empty-inline' }, '还没有从 NapCat 读取群列表。可以在准备好网关后点击上方按钮，也可以直接手动补填群号。'),
+                h('div', { className: 'qqbot-selected-head' }, h('span', null, '已选活跃群'), h('span', { className: 'qqbot-count-pill' }, String(draft.activeGroups.length))),
+                draft.activeGroups.length > 0 ? h('div', { className: 'qqbot-chips' },
+                  draft.activeGroups.map((id) => h('span', { key: id, className: `qqbot-chip qqbot-chip-removable${catalogIds.has(id) ? '' : ' is-manual'}` },
+                    h('span', null, `${groupLabel(id)}${catalogIds.has(id) && groupLabel(id) !== id ? ` · ${id}` : ''}${catalogIds.has(id) ? '' : ' · 手动'}`),
+                    h('button', { type: 'button', className: 'qqbot-chip-remove', disabled: disabledForm, onClick: () => toggleGroup(id), 'aria-label': `移除活跃群 ${groupLabel(id)}`, title: '从草稿中移除' }, '×'),
+                  )),
+                ) : h('div', { className: 'qqbot-empty-inline qqbot-empty-warn' }, '尚未选择任何活跃群。可以保存草稿，但启动前至少需要一个活跃群。'),
+                h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '从已保存的活跃列表中移出群并保存，会立即停止处理并永久删除该群的原文和长期摘要；换机器人账号不会清空旧账号记忆，但新账号无法读取。'),
+              ),
+
+              h(Section, { index: 5, title: '长期记忆', description: '每个机器人账号下的每个群独立保存：近期原文保留 7 天且最多 200 条，更早内容由 DSH 默认模型整理成长期摘要。记忆仅保存在本机，不做额外磁盘加密。' },
+                state.memory.length === 0 ? h('div', { className: 'qqbot-empty-inline' }, '当前机器人账号还没有群聊记忆。启动后只会在活跃群里积累，停机期间的消息不会补记。') : h('div', { className: 'qqbot-memory-list' },
+                  state.memory.map((item) => {
+                    const open = Object.prototype.hasOwnProperty.call(expanded, item.groupId);
+                    return h('div', { key: item.groupId, className: `qqbot-memory-item${item.warning ? ' has-warning' : ''}` },
+                      h('div', { className: 'qqbot-memory-head' },
+                        h('div', { className: 'qqbot-memory-title' },
+                          h('strong', null, groupLabel(item.groupId)),
+                          h('small', null, `${item.groupId}${item.active ? '' : ' · 已不在活跃列表'}`),
+                        ),
+                        h('div', { className: 'qqbot-memory-actions' },
+                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: busy === `detail-${item.groupId}` || busy === 'modal', onClick: () => void toggleSummary(item.groupId) }, open ? '收起摘要' : busy === `detail-${item.groupId}` ? '读取中…' : '查看摘要'),
+                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空该群长期记忆？', message: `将永久删除「${groupLabel(item.groupId)}」的 ${item.rawCount} 条近期原文和全部长期摘要，无法恢复。机器人仍可继续在这个群聊天，但会从空白记忆重新开始。`, confirmLabel: '永久清空该群记忆', danger: true, action: 'clearGroup', groupId: item.groupId }) }, '清空该群'),
+                        ),
+                      ),
+                      h('div', { className: 'qqbot-memory-stats' },
+                        h('span', { className: `qqbot-stat${item.rawCount > 200 ? ' is-over' : ''}` }, h('b', null, item.rawCount), ' 条原文', h('small', null, ' / 上限 200')),
+                        h('span', { className: 'qqbot-stat' }, h('b', null, item.summaryChars), ' 字摘要'),
+                        h('span', { className: 'qqbot-stat-muted' }, '摘要更新：', formatShortTime(item.summaryUpdatedAt)),
+                        item.summarizing ? h('span', { className: 'qqbot-badge-info' }, '正在整理记忆…') : null,
+                      ),
+                      item.warning ? h('div', { className: 'qqbot-memory-warning', role: 'status' }, `记忆整理失败：${item.warning.message}。待整理的 ${item.rawCount} 条原文已保留，稍后会自动再试。`) : null,
+                      open ? h('div', { className: 'qqbot-summary-box' },
+                        h('div', { className: 'qqbot-summary-label' }, '模型整理的长期摘要（仅供参考）'),
+                        h('div', { className: 'qqbot-summary-text' }, expanded[item.groupId]),
+                      ) : null,
+                    );
+                  }),
+                ),
+                state.memory.length > 0 ? h('div', { className: 'qqbot-memory-footer' },
+                  h('span', { className: 'qqbot-hint' }, '清空只影响当前机器人账号；其他账号的隔离记忆不会被读取或修改。'),
+                  h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空当前账号的全部群记忆？', message: `将永久删除机器人 ${draft.botQQ || runtime.config.botQQ} 在所有群里的原文和长期摘要，无法恢复。保存的账号、群列表、人设和运行配置不受影响。`, confirmLabel: '永久清空全部记忆', danger: true, action: 'clearAll' }) }, '清空当前账号全部记忆'),
+                ) : null,
+              ),
+
+              h('div', { className: 'qqbot-savebar' },
+                h('div', { className: 'qqbot-saveinfo' },
+                  dirty ? h('span', { className: 'qqbot-dirty' }, '有尚未保存的修改') : h('span', { className: 'qqbot-clean' }, '当前显示的是已保存配置'),
+                  saveError ? h('div', { id: 'qqbot-save-error', className: 'qqbot-save-error', role: 'alert' }, `保存失败：${saveError.message}`) : null,
+                ),
+                h('div', { className: 'qqbot-save-actions' },
+                  dirty ? h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-ghost', disabled: disabledForm, onClick: () => { setDraft(fromConfig(state.config)); setTokenInput(''); setClearToken(false); setSaveError(null); dirtyRef.current = false; setDirty(false); } }, '放弃修改') : null,
+                  h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-primary qqbot-btn-save', disabled: disabledForm || !dirty, onClick: () => void handleSave(false) }, busy === 'save' ? '正在保存并确认写入…' : '保存配置'),
+                ),
+              ),
+            ),
+          ),
+          toast ? h('div', { className: `qqbot-toast qqbot-toast-${toast.kind}`, role: toast.kind === 'error' ? 'alert' : 'status', 'aria-live': 'polite' },
+            h('span', { className: 'qqbot-toast-icon', 'aria-hidden': true }, toast.kind === 'success' ? '✓' : toast.kind === 'error' ? '!' : 'i'),
+            h('span', { className: 'qqbot-toast-text' }, toast.message),
+            h('button', { type: 'button', className: 'qqbot-toast-close', 'aria-label': '关闭提示', onClick: () => setToast(null) }, '×'),
+          ) : null,
+          modal ? h('div', { className: 'qqbot-modal-backdrop' },
+            h('div', { className: 'qqbot-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'qqbot-modal-title', 'aria-describedby': 'qqbot-modal-desc' },
+              h('h3', { id: 'qqbot-modal-title', className: 'qqbot-modal-title' }, modal.title),
+              h('p', { id: 'qqbot-modal-desc', className: 'qqbot-modal-text' }, modal.message),
+              modal.groups?.length ? h('div', { className: 'qqbot-modal-groups' }, modal.groups.map((id) => h('span', { key: id, className: 'qqbot-chip' }, groupLabel(id)))) : null,
+              h('div', { className: 'qqbot-modal-actions' },
+                h('button', { ref: modalCancelRef, type: 'button', className: 'qqbot-btn qqbot-btn-secondary', disabled: busy === 'modal', onClick: () => setModal(null) }, '取消'),
+                h('button', { type: 'button', className: `qqbot-btn ${modal.danger ? 'qqbot-btn-danger' : 'qqbot-btn-primary'}`, disabled: busy === 'modal' || busy === 'save', onClick: confirmModal }, busy === 'modal' ? '正在处理…' : modal.confirmLabel),
+              ),
+            ),
+          ) : null,
+        ),
+      );
+    }
+
+    const STYLES = `
+.qqbot-root{box-sizing:border-box;height:100%;width:100%;overflow:auto;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:14px;line-height:1.55;scrollbar-width:thin}
+.qqbot-root *,.qqbot-root *::before,.qqbot-root *::after{box-sizing:border-box}
+.qqbot-shell{max-width:1060px;margin:0 auto;padding:30px 30px 88px}
+.qqbot-center{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:12px}
+.qqbot-empty-icon{width:68px;height:68px;border-radius:20px;display:grid;place-items:center;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 13%,transparent);border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 28%,var(--dsw-alias-border-l1))}
+.qqbot-header{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:22px}
+.qqbot-title-wrap{display:flex;align-items:center;gap:15px;min-width:0}
+.qqbot-logo{width:54px;height:54px;flex:0 0 54px;border-radius:17px;display:grid;place-items:center;color:var(--dsw-alias-bg-base);background:var(--dsw-alias-brand-primary);box-shadow:0 8px 22px color-mix(in srgb,var(--dsw-alias-brand-primary) 26%,transparent)}
+.qqbot-eyebrow{font-size:10.5px;font-weight:700;letter-spacing:.15em;color:var(--dsw-alias-brand-primary);margin-bottom:3px}
+.qqbot-title{font-size:25px;line-height:1.3;font-weight:700;letter-spacing:-.02em;margin:0}
+.qqbot-subtitle{font-size:13.5px;color:var(--dsw-alias-label-secondary);margin:4px 0 0}
+.qqbot-status{display:inline-flex;align-items:center;gap:8px;flex:0 0 auto;margin-top:9px;padding:6px 13px;border-radius:999px;font-size:12.5px;font-weight:650;white-space:nowrap;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.qqbot-status-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-idle-primary)}
+.qqbot-status-running{color:var(--dsw-alias-state-success-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 32%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 11%,var(--dsw-alias-bg-layer-1))}
+.qqbot-status-running .qqbot-status-dot{background:var(--dsw-alias-state-success-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-success-primary) 20%,transparent)}
+.qqbot-status-connecting{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 32%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,var(--dsw-alias-bg-layer-1))}
+.qqbot-status-connecting .qqbot-status-dot{background:var(--dsw-alias-state-warn-primary)}
+.qqbot-status-error{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 32%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1))}
+.qqbot-status-error .qqbot-status-dot{background:var(--dsw-alias-state-error-primary)}
+.qqbot-runtime-card{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:17px 20px;margin-bottom:18px;border-radius:15px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.qqbot-runtime-info{min-width:0}
+.qqbot-runtime-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:14px;margin-bottom:5px}
+.qqbot-runtime-meta{display:flex;flex-wrap:wrap;align-items:center;gap:7px;color:var(--dsw-alias-label-secondary);font-size:12.5px}
+.qqbot-runtime-meta b{font-weight:550;color:var(--dsw-alias-label-primary)}
+.qqbot-sep{opacity:.5}
+.qqbot-runtime-actions{flex:0 0 auto}
+.qqbot-alert{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:15px 17px;margin-bottom:18px;border-radius:13px;color:var(--dsw-alias-state-error-primary);border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 34%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,var(--dsw-alias-bg-layer-1))}
+.qqbot-alert-body{min-width:0;flex:1}
+.qqbot-alert strong{display:block;font-size:13.5px;margin-bottom:2px}
+.qqbot-alert p{margin:0;font-size:13px;color:var(--dsw-alias-label-primary);word-break:break-word}
+.qqbot-alert small{display:block;font-size:11.5px;margin-top:5px;opacity:.8}
+.qqbot-form{display:flex;flex-direction:column;gap:16px}
+.qqbot-card{border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);padding:22px 24px 24px}
+.qqbot-section-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:19px}
+.qqbot-step{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:25px;padding:0 8px;border-radius:8px;font-size:11px;font-weight:700;letter-spacing:.05em;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 11%,transparent);border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 20%,var(--dsw-alias-border-l1))}
+.qqbot-section-title{font-size:16px;font-weight:680;line-height:1.45;margin:0}
+.qqbot-section-desc{font-size:12.5px;color:var(--dsw-alias-label-secondary);margin:3px 0 0}
+.qqbot-section-body{display:flex;flex-direction:column;gap:16px}
+.qqbot-grid{display:grid;gap:16px}
+.qqbot-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.qqbot-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.qqbot-field-wide{grid-column:1 / -1}
+.qqbot-label{display:block;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.qqbot-label-row{display:inline-flex;align-items:center;gap:7px}
+.qqbot-input{width:100%;min-width:0;font:inherit;font-size:13.5px;line-height:1.5;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:9px;padding:9px 11px;outline:none;transition:border-color .15s ease,box-shadow .15s ease;appearance:auto}
+.qqbot-input::placeholder{color:var(--dsw-alias-label-secondary);opacity:.66}
+.qqbot-input:hover:not(:disabled){border-color:var(--dsw-alias-border-l2)}
+.qqbot-input:focus{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent)}
+.qqbot-input:disabled{opacity:.6;cursor:not-allowed}
+.qqbot-input.is-error{border-color:var(--dsw-alias-state-error-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-error-primary) 13%,transparent)}
+.qqbot-textarea{display:block;resize:vertical;min-height:154px;line-height:1.65}
+.qqbot-counter{font-size:11px;text-align:right;color:var(--dsw-alias-label-secondary);margin-top:-2px}
+.qqbot-hint{font-size:11.75px;line-height:1.55;color:var(--dsw-alias-label-secondary)}
+.qqbot-names{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:18px;align-items:start}
+.qqbot-alias-block{display:flex;flex-direction:column;gap:7px;min-width:0}
+.qqbot-alias-block>.qqbot-btn{align-self:flex-start}
+.qqbot-alias-row{display:flex;gap:6px;align-items:center}
+.qqbot-btn{font:inherit;font-size:13px;font-weight:600;line-height:1.4;border-radius:9px;border:1px solid transparent;padding:9px 15px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:filter .15s ease,opacity .15s ease,border-color .15s ease,background .15s ease}
+.qqbot-btn:hover:not(:disabled){filter:brightness(1.06)}
+.qqbot-btn:focus-visible,.qqbot-input:focus-visible,.qqbot-root button:focus-visible,.qqbot-root input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.qqbot-btn:disabled{opacity:.5;cursor:not-allowed}
+.qqbot-btn-primary{color:var(--dsw-alias-bg-base);background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}
+.qqbot-btn-secondary{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l1)}
+.qqbot-btn-secondary:hover:not(:disabled){border-color:var(--dsw-alias-border-l2)}
+.qqbot-btn-ghost{color:var(--dsw-alias-label-secondary);background:transparent;border-color:transparent}
+.qqbot-btn-ghost:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);filter:none}
+.qqbot-btn-small{padding:6px 11px;font-size:12px;border-radius:8px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l1)}
+.qqbot-btn-danger{color:var(--dsw-alias-bg-base);background:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}
+.qqbot-btn-danger-ghost{color:var(--dsw-alias-state-error-primary);background:transparent;border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 28%,transparent)}
+.qqbot-btn-danger-ghost:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,transparent);filter:none}
+.qqbot-icon-btn{padding:6px 10px;font-size:17px;line-height:1.1}
+.qqbot-clear-token{margin-top:3px;color:var(--dsw-alias-label-secondary);font-size:12px}
+.qqbot-check{display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none}
+.qqbot-check input,.qqbot-group-option input{accent-color:var(--dsw-alias-brand-primary);width:15px;height:15px;flex:0 0 auto;cursor:pointer}
+.qqbot-check input:disabled,.qqbot-group-option input:disabled{cursor:not-allowed}
+.qqbot-badge-success,.qqbot-badge-neutral,.qqbot-badge-info{display:inline-flex;align-items:center;font-size:10.5px;font-weight:650;padding:1px 7px;border-radius:999px;line-height:1.65;white-space:nowrap}
+.qqbot-badge-success{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent)}
+.qqbot-badge-neutral{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.qqbot-badge-info{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 11%,transparent)}
+.qqbot-unit-input{position:relative;display:flex;align-items:center}
+.qqbot-unit-input .qqbot-input{padding-right:66px}
+.qqbot-unit{position:absolute;right:11px;font-size:12px;color:var(--dsw-alias-label-secondary);pointer-events:none}
+.qqbot-note{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:12px;color:var(--dsw-alias-label-secondary)}
+.qqbot-note-mark{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:0 0 auto;margin-top:1px;border-radius:50%;font-size:10.5px;font-weight:700;font-style:normal;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 13%,transparent)}
+.qqbot-group-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.qqbot-manual-group{display:flex;align-items:center;gap:7px;flex:1 1 230px;max-width:330px}
+.qqbot-manual-group .qqbot-input{padding-top:7px;padding-bottom:7px}
+.qqbot-group-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(245px,1fr));gap:9px}
+.qqbot-group-option{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:11px;background:var(--dsw-alias-bg-base);cursor:pointer;transition:border-color .15s ease,background .15s ease}
+.qqbot-group-option:hover{border-color:var(--dsw-alias-border-l2)}
+.qqbot-group-option.is-checked{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 54%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,var(--dsw-alias-bg-base))}
+.qqbot-group-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.qqbot-group-copy strong{font-size:12.8px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.qqbot-group-copy small{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.qqbot-empty-inline{padding:13px 14px;border:1px dashed var(--dsw-alias-border-l2);border-radius:11px;color:var(--dsw-alias-label-secondary);font-size:12.5px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 48%,transparent)}
+.qqbot-empty-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,var(--dsw-alias-border-l2));background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 7%,transparent)}
+.qqbot-selected-head{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;margin-top:1px}
+.qqbot-count-pill{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:650;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 11%,transparent)}
+.qqbot-chips{display:flex;flex-wrap:wrap;gap:7px}
+.qqbot-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 9px;border-radius:999px;font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1)}
+.qqbot-chip-removable{padding-right:3px;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,var(--dsw-alias-bg-layer-2))}
+.qqbot-chip-removable.is-manual{border-style:dashed}
+.qqbot-chip-remove{border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-size:15px;line-height:1;width:20px;height:20px;border-radius:50%;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
+.qqbot-chip-remove:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);color:var(--dsw-alias-state-error-primary)}
+.qqbot-chip-remove:disabled{opacity:.4;cursor:not-allowed}
+.qqbot-danger-hint{padding-left:2px}
+.qqbot-memory-list{display:flex;flex-direction:column;gap:10px}
+.qqbot-memory-item{padding:13px 14px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
+.qqbot-memory-item.has-warning{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 43%,var(--dsw-alias-border-l1))}
+.qqbot-memory-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.qqbot-memory-title{display:flex;flex-direction:column;min-width:0;gap:1px}
+.qqbot-memory-title strong{font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qqbot-memory-title small{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.qqbot-memory-actions{display:flex;gap:6px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}
+.qqbot-memory-stats{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-top:9px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.qqbot-stat b{color:var(--dsw-alias-label-primary);font-weight:650}
+.qqbot-stat small{font-size:11px;opacity:.8}
+.qqbot-stat.is-over b{color:var(--dsw-alias-state-warn-primary)}
+.qqbot-stat-muted{font-size:11.5px}
+.qqbot-memory-warning{margin-top:9px;padding:8px 10px;border-radius:8px;font-size:12px;color:var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 9%,transparent);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 24%,transparent);word-break:break-word}
+.qqbot-summary-box{margin-top:11px;border-top:1px solid var(--dsw-alias-border-l1);padding-top:11px}
+.qqbot-summary-label{font-size:11px;font-weight:650;letter-spacing:.03em;color:var(--dsw-alias-label-secondary);margin-bottom:6px}
+.qqbot-summary-text{white-space:pre-wrap;word-break:break-word;font-size:12.8px;line-height:1.75;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);padding:11px 12px;border-radius:9px;max-height:300px;overflow:auto}
+.qqbot-memory-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.qqbot-savebar{position:sticky;bottom:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:18px;padding:14px 18px;border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-overlay);box-shadow:0 -8px 26px color-mix(in srgb,var(--dsw-alias-bg-base) 72%,transparent);backdrop-filter:blur(12px)}
+.qqbot-saveinfo{display:flex;flex-direction:column;gap:3px;min-width:0}
+.qqbot-dirty{font-size:12.5px;font-weight:600;color:var(--dsw-alias-state-warn-primary)}
+.qqbot-dirty::before{content:"";display:inline-block;width:6px;height:6px;margin-right:7px;border-radius:50%;background:var(--dsw-alias-state-warn-primary);vertical-align:1px}
+.qqbot-clean{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.qqbot-save-error{font-size:12px;color:var(--dsw-alias-state-error-primary);word-break:break-word}
+.qqbot-save-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.qqbot-btn-save{min-width:122px}
+.qqbot-muted{color:var(--dsw-alias-label-secondary);font-size:13px}
+.qqbot-toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);width:max-content;z-index:50;display:flex;align-items:flex-start;gap:10px;max-width:min(540px,calc(100vw - 32px));padding:12px 12px 12px 13px;border-radius:12px;font-size:13px;line-height:1.55;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 14px 38px color-mix(in srgb,var(--dsw-alias-bg-base) 55%,transparent);animation:qqbot-toast-in .18s ease-out}
+.qqbot-toast-success{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 38%,var(--dsw-alias-border-l2))}
+.qqbot-toast-error{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 42%,var(--dsw-alias-border-l2))}
+.qqbot-toast-icon{width:19px;height:19px;flex:0 0 19px;display:inline-flex;align-items:center;justify-content:center;margin-top:1px;border-radius:50%;font-size:11px;font-weight:700;color:var(--dsw-alias-bg-base);background:var(--dsw-alias-brand-primary)}
+.qqbot-toast-success .qqbot-toast-icon{background:var(--dsw-alias-state-success-primary)}
+.qqbot-toast-error .qqbot-toast-icon{background:var(--dsw-alias-state-error-primary)}
+.qqbot-toast-text{flex:1;min-width:0;word-break:break-word}
+.qqbot-toast-close{border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-size:17px;line-height:1;cursor:pointer;padding:1px 3px;border-radius:5px}
+.qqbot-toast-close:hover{color:var(--dsw-alias-label-primary)}
+.qqbot-modal-backdrop{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:24px;background:color-mix(in srgb,var(--dsw-alias-bg-base) 68%,transparent);backdrop-filter:blur(3px)}
+.qqbot-modal{width:min(470px,100%);padding:22px 22px 18px;border-radius:16px;background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 24px 64px color-mix(in srgb,var(--dsw-alias-bg-base) 45%,transparent);animation:qqbot-modal-in .16s ease-out}
+.qqbot-modal-title{font-size:16.5px;font-weight:700;line-height:1.4;margin:0 0 8px}
+.qqbot-modal-text{margin:0;font-size:13px;line-height:1.7;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.qqbot-modal-groups{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
+.qqbot-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:19px}
+@keyframes qqbot-toast-in{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
+@keyframes qqbot-modal-in{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media (max-width:820px){.qqbot-shell{padding:22px 18px 84px}.qqbot-grid-3{grid-template-columns:1fr}.qqbot-names{grid-template-columns:1fr}.qqbot-runtime-card{align-items:flex-start;flex-direction:column}.qqbot-runtime-actions{width:100%}.qqbot-runtime-actions .qqbot-btn{width:100%}.qqbot-savebar{align-items:stretch;flex-direction:column;gap:10px}.qqbot-save-actions{justify-content:flex-end}.qqbot-title{font-size:21px}.qqbot-memory-head{flex-direction:column}.qqbot-memory-actions{justify-content:flex-start}}
+@media (max-width:560px){.qqbot-header{flex-direction:column;gap:10px}.qqbot-status{margin-top:0}.qqbot-card{padding:18px 16px 19px}.qqbot-group-tools{align-items:stretch;flex-direction:column}.qqbot-manual-group{max-width:none;flex-basis:auto;width:100%}.qqbot-toast{top:10px;max-width:calc(100vw - 24px)}.qqbot-logo{width:46px;height:46px;flex-basis:46px;border-radius:14px}}
+@media (prefers-reduced-motion:reduce){.qqbot-toast,.qqbot-modal{animation:none}.qqbot-input,.qqbot-btn{transition:none}}
+`;
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist', id: PANEL_ID, order: 40, label: () => 'QQ群机器人',
+        }, SidebarEntry));
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main', key: PANEL_ID,
+        }, Panel));
+      },
+    };
+  },
+});

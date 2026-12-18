@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Local runtime data and credentials
+qq-group-bot-data/
+*.log
+.env
+.env.*
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
