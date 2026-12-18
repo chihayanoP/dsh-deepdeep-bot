@@ -19,6 +19,8 @@ export const Config = Schema.object({
   probabilityPercent: Schema.number().default(CONFIG_DEFAULTS.probabilityPercent).volatile(),
   cooldownSeconds: Schema.number().default(CONFIG_DEFAULTS.cooldownSeconds).volatile(),
   hourlyLimit: Schema.number().default(CONFIG_DEFAULTS.hourlyLimit).volatile(),
+  chatWindowSeconds: Schema.number().default(CONFIG_DEFAULTS.chatWindowSeconds).volatile(),
+  chatMaxReplies: Schema.number().default(CONFIG_DEFAULTS.chatMaxReplies).volatile(),
 });
 
 const ROUTE = '/__dsh_deepdeep_bot/rpc';
@@ -58,6 +60,8 @@ function readConfig(config) {
     probabilityPercent: read('probabilityPercent'),
     cooldownSeconds: read('cooldownSeconds'),
     hourlyLimit: read('hourlyLimit'),
+    chatWindowSeconds: read('chatWindowSeconds'),
+    chatMaxReplies: read('chatMaxReplies'),
   });
 }
 
@@ -129,6 +133,8 @@ export function apply(ctx, config) {
         probabilityPercent: next.probabilityPercent,
         cooldownSeconds: next.cooldownSeconds,
         hourlyLimit: next.hourlyLimit,
+        chatWindowSeconds: next.chatWindowSeconds,
+        chatMaxReplies: next.chatMaxReplies,
       }));
     } catch (error) {
       let rollbackNote = '';

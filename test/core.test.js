@@ -42,7 +42,7 @@ test('whitelist gate: inactive groups never reach model or outbound, active dire
 
 test('wake names: configured primary and alias match text, case-insensitive, without relying on QQ nickname; own/bot messages ignored', async () => {
   const gateway = await createGateway();
-  const h = createHarness(gateway, { config: { botNames: ['小深', 'DeepPal'], probabilityPercent: 0 } });
+  const h = createHarness(gateway, { config: { botNames: ['小深', 'DeepPal'], probabilityPercent: 0, chatWindowSeconds: 0 } });
   try {
     await h.runtime.start();
     h.event({ text: '小深，你觉得呢？', messageId: 11 });
@@ -73,7 +73,7 @@ test('wake names: configured primary and alias match text, case-insensitive, wit
 test('ordinary roll, cooldown, hourly cap count only ordinary replies, while direct mentions bypass both', async () => {
   const gateway = await createGateway();
   let roll = 0.99;
-  const h = createHarness(gateway, { config: { probabilityPercent: 50, cooldownSeconds: 60, hourlyLimit: 2 }, runtimeOptions: { random: () => roll } });
+  const h = createHarness(gateway, { config: { probabilityPercent: 50, cooldownSeconds: 60, hourlyLimit: 2, chatWindowSeconds: 0 }, runtimeOptions: { random: () => roll } });
   try {
     await h.runtime.start();
     h.event({ text: '随便聊聊一', messageId: 21 });

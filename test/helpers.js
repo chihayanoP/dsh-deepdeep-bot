@@ -109,7 +109,7 @@ export function makeEvent({ loginQQ = '10001', groupId = '90001', userId = '2000
 export function runtimeConfig(gateway, overrides = {}) {
   return {
     botQQ: '10001', gatewayUrl: gateway.url, activeGroups: ['90001'], botNames: ['小深'], persona: '你是热心的群友小深，说话简短友好。',
-    probabilityPercent: 0, cooldownSeconds: 60, hourlyLimit: 6, ...overrides,
+    probabilityPercent: 0, cooldownSeconds: 60, hourlyLimit: 6, chatWindowSeconds: 180, chatMaxReplies: 10, ...overrides,
   };
 }
 

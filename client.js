@@ -56,6 +56,8 @@ window.__ModuleLoader__.load({
         probabilityPercent: config.probabilityPercent ?? 5,
         cooldownSeconds: config.cooldownSeconds ?? 60,
         hourlyLimit: config.hourlyLimit ?? 6,
+        chatWindowSeconds: config.chatWindowSeconds ?? 180,
+        chatMaxReplies: config.chatMaxReplies ?? 10,
       };
     }
 
@@ -439,7 +441,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
 
-              h(Section, { index: 3, title: '发言规则', description: '真 @ 或被叫到名字时立即回应；普通消息按概率克制地插话。' },
+              h(Section, { index: 3, title: '发言规则', description: '真 @ 或被叫到名字时立即回应，被叫出来后还能和对方续聊一小会；普通消息按概率克制地插话。' },
                 h('div', { className: 'qqbot-grid qqbot-grid-3' },
                   h(Field, { id: 'qqbot-prob', label: '普通消息接话概率', hint: '每条符合资格的普通消息独立抽取；填 0 可完全关闭普通插话。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-prob', className: `qqbot-input${saveError?.field === 'probabilityPercent' ? ' is-error' : ''}`, type: 'number', min: 0, max: 100, step: 1, value: draft.probabilityPercent, disabled: disabledForm, onChange: (event) => patchDraft({ probabilityPercent: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '%')),
@@ -450,8 +452,14 @@ window.__ModuleLoader__.load({
                   h(Field, { id: 'qqbot-hourly', label: '每小时普通插话上限', hint: '只统计普通概率插话，不含点名回应；填 0 表示不主动插话。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-hourly', className: `qqbot-input${saveError?.field === 'hourlyLimit' ? ' is-error' : ''}`, type: 'number', min: 0, max: 1000, step: 1, value: draft.hourlyLimit, disabled: disabledForm, onChange: (event) => patchDraft({ hourlyLimit: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '条 / 小时')),
                   ),
+                  h(Field, { id: 'qqbot-chat-window', label: '点名后续聊时长', hint: '被叫出来后，在这段时间内只接着回点名者的话，对方每次接话都会重新计时；填 0 关闭续聊。' },
+                    h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-chat-window', className: `qqbot-input${saveError?.field === 'chatWindowSeconds' ? ' is-error' : ''}`, type: 'number', min: 0, max: 3600, step: 1, value: draft.chatWindowSeconds, disabled: disabledForm, onChange: (event) => patchDraft({ chatWindowSeconds: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '秒')),
+                  ),
+                  h(Field, { id: 'qqbot-chat-max', label: '每次叫醒最多续聊', hint: '不含点名本身的那条回复；填 0 同样关闭续聊。未成功发出的尝试也占一条，续聊本身不受普通插话的冷却和小时额度限制。' },
+                    h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-chat-max', className: `qqbot-input${saveError?.field === 'chatMaxReplies' ? ' is-error' : ''}`, type: 'number', min: 0, max: 50, step: 1, value: draft.chatMaxReplies, disabled: disabledForm, onChange: (event) => patchDraft({ chatMaxReplies: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '条')),
+                  ),
                 ),
-                h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '同群一次只生成一条；忙碌时再次被点名会合并成至多一次后续回复。冷却与小时计数在停止或重启后清零。'),
+                h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '同群一次只生成一条；忙碌时再次被点名会合并成至多一次后续回复。续聊期间只回点名者，别人仍按普通插话对待；次数用完或安静超时后会停下，再次点名即可重新开启。冷却、小时计数与续聊状态在停止或重启后清零。'),
               ),
 
               h(Section, { index: 4, title: '活跃群白名单', description: '只对这里保存的群发言。其余群的消息在进入模型前丢弃，每次出站前还会再次校验。' },

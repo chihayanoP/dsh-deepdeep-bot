@@ -14,6 +14,12 @@ test('configuration validation trims and dedupes names/groups and preserves chos
   assert.equal(out.probabilityPercent, 5);
   assert.equal(out.cooldownSeconds, 60);
   assert.equal(out.hourlyLimit, 6);
+  // Older saved configs without follow-up settings pick up the enabled defaults.
+  assert.equal(out.chatWindowSeconds, 180);
+  assert.equal(out.chatMaxReplies, 10);
+  const explicit = validateConfig({ ...valid, chatWindowSeconds: '0', chatMaxReplies: '3' }, {}, { token: '' });
+  assert.equal(explicit.chatWindowSeconds, 0);
+  assert.equal(explicit.chatMaxReplies, 3);
 });
 
 test('validation rejects unsafe or malformed account, gateway, names, persona and rate values', () => {
@@ -25,6 +31,8 @@ test('validation rejects unsafe or malformed account, gateway, names, persona an
     [{ persona: '   ' }, 'persona'], [{ persona: '字'.repeat(4001) }, 'persona'],
     [{ probabilityPercent: 101 }, 'probabilityPercent'], [{ probabilityPercent: 1.5 }, 'probabilityPercent'], [{ probabilityPercent: -1 }, 'probabilityPercent'],
     [{ cooldownSeconds: -1 }, 'cooldownSeconds'], [{ cooldownSeconds: 86401 }, 'cooldownSeconds'], [{ hourlyLimit: -1 }, 'hourlyLimit'], [{ hourlyLimit: 1001 }, 'hourlyLimit'],
+    [{ chatWindowSeconds: -1 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 3601 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 1.5 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 'abc' }, 'chatWindowSeconds'],
+    [{ chatMaxReplies: -1 }, 'chatMaxReplies'], [{ chatMaxReplies: 51 }, 'chatMaxReplies'], [{ chatMaxReplies: 1.5 }, 'chatMaxReplies'], [{ chatMaxReplies: '' }, 'chatMaxReplies'],
   ];
   for (const [patch, field] of cases) {
     assert.throws(() => validateConfig({ ...valid, ...patch }, {}, { token: '' }), (error) => error instanceof ValidationError && error.field === field, JSON.stringify(patch));
@@ -57,6 +65,11 @@ test('OneBot event parsing: segments, CQ string, true @, text names, own and bot
   const cq = normalizeGroupEvent({ post_type: 'message', message_type: 'group', group_id: '90001', user_id: '20002', self_id: '10001', raw_message: '[CQ:at,qq=10001] 在吗 &amp; 哈', message: '[CQ:at,qq=10001] 在吗 &amp; 哈' }, bot);
   assert.equal(cq.text, '在吗 & 哈');
   assert.equal(cq.byAt, true);
+  const atOther = normalizeGroupEvent({ post_type: 'message', message_type: 'group', group_id: 90001, user_id: 20002, self_id: 10001, message_id: 7, message: [{ type: 'at', data: { qq: '20003' } }, { type: 'text', data: { text: ' 你那边怎么样' } }] }, bot);
+  assert.equal(atOther.direct, false);
+  assert.equal(atOther.atOthers, true);
+  assert.equal(at.atOthers, false);
+  assert.equal(byName.atOthers, false);
   assert.equal(normalizeGroupEvent({ post_type: 'message', message_type: 'group', group_id: 90001, user_id: 10001, self_id: 10001, message: '自己' }, bot), null);
   assert.equal(normalizeGroupEvent({ post_type: 'message', message_type: 'private', group_id: 90001, user_id: 20002, self_id: 10001, message: '私聊' }, bot), null);
   assert.equal(normalizeGroupEvent({ post_type: 'message_sent', message_type: 'group', group_id: 90001, user_id: 10001, self_id: 10001, message: '自己的回显' }, bot), null);
