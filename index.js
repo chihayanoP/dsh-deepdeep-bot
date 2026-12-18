@@ -21,6 +21,8 @@ export const Config = Schema.object({
   hourlyLimit: Schema.number().default(CONFIG_DEFAULTS.hourlyLimit).volatile(),
   chatWindowSeconds: Schema.number().default(CONFIG_DEFAULTS.chatWindowSeconds).volatile(),
   chatMaxReplies: Schema.number().default(CONFIG_DEFAULTS.chatMaxReplies).volatile(),
+  modelProvider: Schema.string().default(CONFIG_DEFAULTS.modelProvider).volatile(),
+  modelId: Schema.string().default(CONFIG_DEFAULTS.modelId).volatile(),
 });
 
 const ROUTE = '/__dsh_deepdeep_bot/rpc';
@@ -62,6 +64,8 @@ function readConfig(config) {
     hourlyLimit: read('hourlyLimit'),
     chatWindowSeconds: read('chatWindowSeconds'),
     chatMaxReplies: read('chatMaxReplies'),
+    modelProvider: read('modelProvider'),
+    modelId: read('modelId'),
   });
 }
 
@@ -135,6 +139,8 @@ export function apply(ctx, config) {
         hourlyLimit: next.hourlyLimit,
         chatWindowSeconds: next.chatWindowSeconds,
         chatMaxReplies: next.chatMaxReplies,
+        modelProvider: next.modelProvider,
+        modelId: next.modelId,
       }));
     } catch (error) {
       let rollbackNote = '';
@@ -149,6 +155,7 @@ export function apply(ctx, config) {
       throw new RpcError('SAVE_FAILED', `配置保存失败，草稿未提交：${error.message}${rollbackNote}`);
     }
     runtime.applyConfig(next, { token: nextToken, tokenChanged });
+    await runtime.refreshModelLabel();
     return runtime.snapshot();
   }
 

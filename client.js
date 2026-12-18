@@ -58,11 +58,45 @@ window.__ModuleLoader__.load({
         hourlyLimit: config.hourlyLimit ?? 6,
         chatWindowSeconds: config.chatWindowSeconds ?? 180,
         chatMaxReplies: config.chatMaxReplies ?? 10,
+        modelProvider: typeof config.modelProvider === 'string' ? config.modelProvider : '',
+        modelId: typeof config.modelId === 'string' ? config.modelId : '',
       };
     }
 
+    const PERSONA_SAMPLE = [
+      '你是群里的「小深」，一个爱折腾电脑、偶尔玩独立游戏的普通群友。',
+      '你对报错和工具很感兴趣，看到别人卡住会想搭把手；不懂的会直说，不装懂，也不抢着当老师。',
+      '',
+      '【说话习惯】',
+      '像熟人发消息：短句、口语，一般一两句说完，偶尔自嘲。',
+      '热心但不客套，不说“您好”“很高兴为您服务”“希望对你有帮助”。',
+      '不每句都用语气词或表情，不堆网络梗，不说教，不替别人做决定或承诺。',
+      '',
+      '【可以这样说】',
+      '别人问怎么选：“先看你更在意哪个，预算和用途说下？”',
+      '帮不上时：“这个我也没踩过，不敢乱指挥。”',
+      '',
+      '【不要这样说】',
+      '客服腔：“您好，关于您的问题，以下是详细解答：……”',
+      '助手腔：“综上所述，建议您从以下几个方面入手：第一……”',
+    ].join('\n');
+
     const ERROR_LABELS = { gateway: '连接异常', model: '生成失败', output: '输出不可用', send: '发送失败', memory: '记忆异常', config: '配置异常', credentials: '凭据异常', internal: '内部异常' };
     const STATUS_LABELS = { stopped: '已停止', connecting: '连接中', running: '运行中', error: '异常' };
+    const FOLLOW_DEFAULT_MODEL = '__dsh_default_model__';
+
+    function encodeModelChoice(provider, id) {
+      return JSON.stringify([provider, id]);
+    }
+
+    function decodeModelChoice(value) {
+      if (value === FOLLOW_DEFAULT_MODEL) return { modelProvider: '', modelId: '' };
+      try {
+        const pair = JSON.parse(value);
+        if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') return { modelProvider: pair[0], modelId: pair[1] };
+      } catch {}
+      return null;
+    }
 
     function BotMark({ size = 24 }) {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, className: 'qqbot-mark' },
@@ -341,6 +375,25 @@ window.__ModuleLoader__.load({
       const status = runtime.status;
       const groupLabel = (id) => state.groups.find((item) => item.groupId === id)?.groupName || `群 ${id}`;
       const catalogIds = new Set(state.groups.map((item) => item.groupId));
+      const modelCatalog = state.modelCatalog && typeof state.modelCatalog === 'object' ? state.modelCatalog : {};
+      const catalogModels = Array.isArray(modelCatalog.models) ? modelCatalog.models : [];
+      const modelCatalogErrors = Array.isArray(modelCatalog.errors) ? modelCatalog.errors : [];
+      const modelGroups = [];
+      const modelGroupIndex = new Map();
+      for (const item of catalogModels) {
+        if (!item || typeof item.provider !== 'string' || typeof item.id !== 'string') continue;
+        let group = modelGroupIndex.get(item.provider);
+        if (!group) {
+          group = { provider: item.provider, name: typeof item.providerName === 'string' && item.providerName ? item.providerName : item.provider, models: [] };
+          modelGroupIndex.set(item.provider, group);
+          modelGroups.push(group);
+        }
+        group.models.push(item);
+      }
+      const pinnedModel = Boolean(draft.modelProvider && draft.modelId);
+      const selectedModelValue = pinnedModel ? encodeModelChoice(draft.modelProvider, draft.modelId) : FOLLOW_DEFAULT_MODEL;
+      const pinnedModelListed = !pinnedModel || modelGroups.some((group) => group.provider === draft.modelProvider && group.models.some((model) => model.id === draft.modelId));
+      const defaultModelLabel = modelCatalog.default?.label || (runtime.modelSource === 'default' ? runtime.model : null);
       const names = Array.isArray(draft.botNames) && draft.botNames.length ? draft.botNames : [''];
       const saved = state.config;
       const missing = [];
@@ -382,7 +435,7 @@ window.__ModuleLoader__.load({
                   runtime.identity ? h('span', { className: 'qqbot-chip' }, `${runtime.identity.nickname || 'QQ'} · ${runtime.identity.userId}`) : null,
                 ),
                 h('div', { className: 'qqbot-runtime-meta' },
-                  h('span', null, '默认模型：', h('b', null, runtime.model || '将在启动时读取 DSH 默认模型')),
+                  h('span', null, '当前模型：', h('b', null, runtime.model || (runtime.modelIssue ? '不可用' : '尚未读取模型')), runtime.model && runtime.modelSource ? (runtime.modelSource === 'fixed' ? '（已固定）' : '（跟随 DSH 默认）') : ''),
                   h('span', { className: 'qqbot-sep', 'aria-hidden': true }, '·'),
                   h('span', null, runtime.running ? '运行状态不随重启保留，需手动再次启动' : startBlocker || '保存的账号、群、人设和记忆会持久保留'),
                 ),
@@ -418,10 +471,45 @@ window.__ModuleLoader__.load({
                 ),
               ),
 
-              h(Section, { index: 2, title: '人设与唤醒名字', description: '人设由所有活跃群共用。只有在文字里出现你保存的名字才算点名，不会自动跟随 QQ 昵称。' },
-                h(Field, { id: 'qqbot-persona', label: '全局人设', hint: '写清身份、性格、说话习惯和禁忌。模型每次生成都会遵循它；内容越具体，发言越稳定。' },
-                  h('textarea', { id: 'qqbot-persona', className: `qqbot-input qqbot-textarea${saveError?.field === 'persona' ? ' is-error' : ''}`, rows: 8, maxLength: 4000, placeholder: '例如：你是群里的热心技术宅「小深」，说话简短、友好，偶尔用一点冷幽默；不讨论政治，不替人做承诺，不泄露隐私……', value: draft.persona, disabled: disabledForm, onChange: (event) => patchDraft({ persona: event.target.value }) }),
+              h(Section, { index: 2, title: '模型选择', description: '机器人可以跟随 DSH 当前默认模型，也可以固定使用任意已注册的模型，包括你自己添加的自定义提供方；无需在这里填写或保存 API Key。' },
+                h(Field, { id: 'qqbot-model', label: '回复与记忆摘要使用的模型', hint: '模型目录来自当前 Harness。选择“跟随 DSH 默认模型”时，在 DSH 里切换模型，机器人会随之切换；固定某个模型后，聊天窗口和其他会话的切换不会影响机器人。保存后从下一条生成开始生效，无需重启。' },
+                  h('select', { id: 'qqbot-model', className: `qqbot-input${saveError?.field === 'modelProvider' || saveError?.field === 'modelId' ? ' is-error' : ''}`, value: selectedModelValue, disabled: disabledForm, onChange: (event) => { const next = decodeModelChoice(event.target.value); if (next) patchDraft(next); } },
+                    h('option', { value: FOLLOW_DEFAULT_MODEL }, defaultModelLabel ? `跟随 DSH 默认模型（当前：${defaultModelLabel}）` : '跟随 DSH 默认模型'),
+                    ...modelGroups.map((group) => h('optgroup', { key: group.provider, label: group.name && group.name !== group.provider ? `${group.name} · ${group.provider}` : group.provider },
+                      group.models.map((model) => {
+                        const value = encodeModelChoice(model.provider, model.id);
+                        const base = model.name && model.name !== model.id ? `${model.name}（${model.id}）` : model.id;
+                        return h('option', { key: value, value, title: model.description || undefined }, `${base}${model.badge?.text ? ` · ${model.badge.text}` : ''}`);
+                      }),
+                    )),
+                    !pinnedModelListed ? h('option', { value: selectedModelValue }, `已保存：${draft.modelProvider} / ${draft.modelId}（当前目录未列出）`) : null,
+                  ),
+                ),
+                modelCatalogErrors.length > 0 ? h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, '!'), `部分模型目录暂时无法读取：${modelCatalogErrors.join('；')}`) : null,
+                catalogModels.length === 0 && modelCatalogErrors.length === 0 ? h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '当前没有从 Harness 读取到已注册模型。仍可跟随默认模型；如果要在列表中选择，请先在 DSH 的模型设置中启用提供方。') : null,
+                runtime.modelIssue ? h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, '!'), `当前选择的模型暂不可用：${runtime.modelIssue}`) : null,
+              ),
+
+              h(Section, { index: 3, title: '人设与唤醒名字', description: '人设由所有活跃群共用，只决定身份和口吻，不改变输出、事实、隐私规则或权限。只有在文字里出现你保存的名字才算点名，不会自动跟随 QQ 昵称。' },
+                h(Field, { id: 'qqbot-persona', label: '全局人设', hint: '建议写清三件事：① 你是谁、真正在意什么；② 说话节奏、口癖和分寸；③ 几句“可以这样说 / 不要这样说”的口吻样例。写具体的行为和句子，比只列“友好、幽默”这类形容词更稳定。' },
+                  h('textarea', { id: 'qqbot-persona', className: `qqbot-input qqbot-textarea${saveError?.field === 'persona' ? ' is-error' : ''}`, rows: 9, maxLength: 4000, placeholder: '例如：\n你是群里的「小深」，一个爱折腾电脑、偶尔玩独立游戏的普通群友。\n说话像熟人发消息：短句、口语，一般一两句说完，偶尔自嘲；热心但不客套，不说“有什么可以帮您的吗”。\n可以这样说：“这报错我好像见过，你先把完整的提示发出来看看。”\n不要这样说：“您好！以下是为您整理的解决方案：一、二、三……”', value: draft.persona, disabled: disabledForm, onChange: (event) => patchDraft({ persona: event.target.value }) }),
                   h('div', { className: 'qqbot-counter' }, `${[...(draft.persona || '')].length} / 4000`),
+                  h('details', { className: 'qqbot-persona-guide' },
+                    h('summary', null, '人设怎么写？查看步骤与示例模板'),
+                    h('div', { className: 'qqbot-persona-guide-body' },
+                      h('ol', null,
+                        h('li', null, '先写你是谁、真正在意什么，让角色有来处，而不是只列“友好、幽默”这类形容词。'),
+                        h('li', null, '再写说话习惯：句子长短、常用语气、口癖用多少、什么时候收住。'),
+                        h('li', null, '最后写分寸与反例：不想让它说的话，直接给一两句“不要这样说”的样例。'),
+                      ),
+                      h('p', null, '示例模板（只是起点，请把名字、身份和说话方式改成你自己的角色）：'),
+                      h('pre', { className: 'qqbot-persona-sample' }, PERSONA_SAMPLE),
+                      h('div', { className: 'qqbot-persona-guide-actions' },
+                        h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: disabledForm, onClick: () => patchDraft({ persona: PERSONA_SAMPLE }) }, String(draft.persona || '').trim() ? '用示例模板替换草稿' : '填入示例模板'),
+                        h('span', { className: 'qqbot-hint' }, '只替换当前人设草稿，点击“保存配置”后才会生效。'),
+                      ),
+                    ),
+                  ),
                 ),
                 h('div', { className: 'qqbot-names' },
                   h(Field, { id: 'qqbot-primary-name', label: '主名字（必填）', hint: '至少 2 个字符。真正的 @机器人 始终有效，不依赖这里填写的名字。' },
@@ -441,15 +529,15 @@ window.__ModuleLoader__.load({
                 ),
               ),
 
-              h(Section, { index: 3, title: '发言规则', description: '真 @ 或被叫到名字时立即回应，被叫出来后还能和对方续聊一小会；普通消息按概率克制地插话。' },
+              h(Section, { index: 4, title: '发言规则', description: '真 @ 或被叫到名字时立即回应，被叫出来后还能和对方续聊一小会；普通消息按概率克制地插话，抽中后模型觉得没话可接时也可以选择不发言。' },
                 h('div', { className: 'qqbot-grid qqbot-grid-3' },
-                  h(Field, { id: 'qqbot-prob', label: '普通消息接话概率', hint: '每条符合资格的普通消息独立抽取；填 0 可完全关闭普通插话。' },
+                  h(Field, { id: 'qqbot-prob', label: '普通消息接话概率', hint: '每条符合资格的普通消息独立抽取；抽中后模型仍会判断这次是否适合接话。填 0 可完全关闭普通插话。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-prob', className: `qqbot-input${saveError?.field === 'probabilityPercent' ? ' is-error' : ''}`, type: 'number', min: 0, max: 100, step: 1, value: draft.probabilityPercent, disabled: disabledForm, onChange: (event) => patchDraft({ probabilityPercent: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '%')),
                   ),
                   h(Field, { id: 'qqbot-cooldown', label: '回复后的冷却时间', hint: '任一回复成功后，普通概率插话至少等待这么久；点名不受此限制。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-cooldown', className: `qqbot-input${saveError?.field === 'cooldownSeconds' ? ' is-error' : ''}`, type: 'number', min: 0, max: 86400, step: 1, value: draft.cooldownSeconds, disabled: disabledForm, onChange: (event) => patchDraft({ cooldownSeconds: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '秒')),
                   ),
-                  h(Field, { id: 'qqbot-hourly', label: '每小时普通插话上限', hint: '只统计普通概率插话，不含点名回应；填 0 表示不主动插话。' },
+                  h(Field, { id: 'qqbot-hourly', label: '每小时普通插话上限', hint: '只统计成功发出的普通概率插话，不含点名、续聊或选择不发言；填 0 表示不主动插话。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-hourly', className: `qqbot-input${saveError?.field === 'hourlyLimit' ? ' is-error' : ''}`, type: 'number', min: 0, max: 1000, step: 1, value: draft.hourlyLimit, disabled: disabledForm, onChange: (event) => patchDraft({ hourlyLimit: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '条 / 小时')),
                   ),
                   h(Field, { id: 'qqbot-chat-window', label: '点名后续聊时长', hint: '被叫出来后，在这段时间内只接着回点名者的话，对方每次接话都会重新计时；填 0 关闭续聊。' },
@@ -460,9 +548,10 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '同群一次只生成一条；忙碌时再次被点名会合并成至多一次后续回复。续聊期间只回点名者，别人仍按普通插话对待；次数用完或安静超时后会停下，再次点名即可重新开启。冷却、小时计数与续聊状态在停止或重启后清零。'),
+                h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '普通插话抽中后只是获得一次考虑机会：模型若觉得没有自然、得体的话可接，会选择不发言，不发送消息、不写入回复记忆，也不触发冷却或占用小时额度；真 @、叫名字和续聊不能跳过。'),
               ),
 
-              h(Section, { index: 4, title: '活跃群白名单', description: '只对这里保存的群发言。其余群的消息在进入模型前丢弃，每次出站前还会再次校验。' },
+              h(Section, { index: 5, title: '活跃群白名单', description: '只对这里保存的群发言。其余群的消息在进入模型前丢弃，每次出站前还会再次校验。' },
                 h('div', { className: 'qqbot-group-tools' },
                   h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-secondary', disabled: busy === 'groups' || disabledForm || groupsBlocker !== null, title: groupsBlocker || undefined, onClick: () => void refreshGroups() }, busy === 'groups' ? '正在读取…' : '从 NapCat 读取已加入的群'),
                   h('div', { className: 'qqbot-manual-group' },
@@ -492,7 +581,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '从已保存的活跃列表中移出群并保存，会立即停止处理并永久删除该群的原文和长期摘要；换机器人账号不会清空旧账号记忆，但新账号无法读取。'),
               ),
 
-              h(Section, { index: 5, title: '长期记忆', description: '每个机器人账号下的每个群独立保存：近期原文保留 7 天且最多 200 条，更早内容由 DSH 默认模型整理成长期摘要。记忆仅保存在本机，不做额外磁盘加密。' },
+              h(Section, { index: 6, title: '长期记忆', description: '每个机器人账号下的每个群独立保存：近期原文保留 7 天且最多 200 条，更早内容由机器人当前选用的模型整理成长期摘要。记忆仅保存在本机，不做额外磁盘加密。' },
                 state.memory.length === 0 ? h('div', { className: 'qqbot-empty-inline' }, '当前机器人账号还没有群聊记忆。启动后只会在活跃群里积累，停机期间的消息不会补记。') : h('div', { className: 'qqbot-memory-list' },
                   state.memory.map((item) => {
                     const open = Object.prototype.hasOwnProperty.call(expanded, item.groupId);
@@ -613,6 +702,15 @@ window.__ModuleLoader__.load({
 .qqbot-textarea{display:block;resize:vertical;min-height:154px;line-height:1.65}
 .qqbot-counter{font-size:11px;text-align:right;color:var(--dsw-alias-label-secondary);margin-top:-2px}
 .qqbot-hint{font-size:11.75px;line-height:1.55;color:var(--dsw-alias-label-secondary)}
+.qqbot-persona-guide{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);padding:0 12px}
+.qqbot-persona-guide summary{cursor:pointer;padding:9px 0;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);user-select:none}
+.qqbot-persona-guide summary:hover{color:var(--dsw-alias-brand-primary)}
+.qqbot-persona-guide summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:4px}
+.qqbot-persona-guide-body{display:flex;flex-direction:column;gap:9px;padding:0 0 12px;font-size:12px;line-height:1.65;color:var(--dsw-alias-label-secondary)}
+.qqbot-persona-guide-body ol{margin:0;padding-left:19px;display:flex;flex-direction:column;gap:3px}
+.qqbot-persona-guide-body p{margin:0}
+.qqbot-persona-sample{margin:0;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);font:inherit;font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-primary)}
+.qqbot-persona-guide-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .qqbot-names{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:18px;align-items:start}
 .qqbot-alias-block{display:flex;flex-direction:column;gap:7px;min-width:0}
 .qqbot-alias-block>.qqbot-btn{align-self:flex-start}

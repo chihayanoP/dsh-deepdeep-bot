@@ -5,9 +5,9 @@ import { Readable } from 'node:stream';
 import { apply, Config, name as pluginName } from '../index.js';
 import { tempDir } from './helpers.js';
 
-const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, chatWindowSeconds: 180, chatMaxReplies: 10 };
+const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '' };
 
-function harness({ values = initial, editorFail = false, credentialFail = false } = {}) {
+function harness({ values = initial, editorFail = false, credentialFail = false, llm, defaultModel } = {}) {
   const dir = tempDir();
   const valuesNow = { ...values };
   const refs = {};
@@ -36,6 +36,8 @@ function harness({ values = initial, editorFail = false, credentialFail = false 
       if (name === 'credentials') return credentials;
       if (name === 'configEditor') return editor;
       if (name === 'webServer') return webServer;
+      if (name === 'llm') return llm;
+      if (name === 'agentDefaultModel') return defaultModel;
       return undefined;
     },
     effect(fn) { const dispose = fn(); if (typeof dispose === 'function') state.dispose = dispose; },
@@ -80,6 +82,8 @@ test('host bundle registers authenticated RPC and saves settings/token without l
     assert.equal(saved.body.data.config.probabilityPercent, 12);
     assert.equal(saved.body.data.config.chatWindowSeconds, 240);
     assert.equal(saved.body.data.config.chatMaxReplies, 8);
+    assert.equal(saved.body.data.config.modelProvider, '');
+    assert.equal(saved.body.data.config.modelId, '');
     assert.equal(h.values.persona, '新人设内容');
     assert.equal(h.values.chatWindowSeconds, 240);
     assert.equal(h.values.chatMaxReplies, 8);
@@ -137,6 +141,51 @@ test('host save failures are explicit, keep settings untouched, and roll back a 
     const state = await call(h, 'getState');
     assert.equal(state.body.data.config.persona, '第一版');
     assert.equal(state.body.data.tokenConfigured, true);
+  } finally { h.close(); }
+});
+
+test('host snapshot advertises Harness and custom-provider models and persists a fixed model choice', async () => {
+  const modelsByProvider = {
+    'deepseek-account': [{ provider: 'deepseek-account', id: 'deepseek-flash', name: 'DeepSeek Flash' }],
+    sili: [{ provider: 'sili', id: 'Qwen/Qwen3-8B', name: 'Qwen/Qwen3-8B', description: '自定义硅基流动模型', badge: { text: { en: 'Custom', 'zh-cn': '自定义' }, tone: 'info' } }],
+  };
+  const llm = {
+    async listProviders() { return [{ id: 'deepseek-account', name: 'DeepSeek' }, { id: 'sili', name: '硅基流动' }]; },
+    async listModels(provider) { return modelsByProvider[provider] || []; },
+    async resolveModelInfo(provider, model) { return { provider, id: model, name: model }; },
+  };
+  const defaultModel = { currentSelection() { return { provider: 'deepseek-account', model: 'deepseek-flash' }; } };
+  const h = harness({ llm, defaultModel });
+  try {
+    const initialView = await call(h, 'getState');
+    assert.equal(initialView.body.ok, true, JSON.stringify(initialView.body));
+    const before = initialView.body.data;
+    assert.equal(before.runtime.model, 'deepseek-account / deepseek-flash');
+    assert.equal(before.runtime.modelSource, 'default');
+    assert.equal(before.runtime.modelIssue, null);
+    assert.equal(before.modelCatalog.default.label, 'deepseek-account / deepseek-flash');
+    assert.deepEqual(before.modelCatalog.models.map((item) => `${item.provider}/${item.id}`), ['deepseek-account/deepseek-flash', 'sili/Qwen/Qwen3-8B']);
+    assert.equal(before.modelCatalog.models[1].providerName, '硅基流动');
+    assert.equal(before.modelCatalog.models[1].badge.text, '自定义');
+    const saved = await call(h, 'save', { config: { ...initial, modelProvider: 'sili', modelId: 'Qwen/Qwen3-8B' } });
+    assert.equal(saved.body.ok, true, JSON.stringify(saved.body));
+    assert.equal(saved.body.data.config.modelProvider, 'sili');
+    assert.equal(saved.body.data.config.modelId, 'Qwen/Qwen3-8B');
+    assert.equal(h.values.modelProvider, 'sili');
+    assert.equal(h.values.modelId, 'Qwen/Qwen3-8B');
+    assert.equal(saved.body.data.runtime.model, 'sili / Qwen/Qwen3-8B');
+    assert.equal(saved.body.data.runtime.modelSource, 'fixed');
+    const invalid = await call(h, 'save', { config: { ...initial, modelProvider: 'sili', modelId: '' } });
+    assert.equal(invalid.body.ok, false);
+    assert.equal(invalid.body.error.field, 'modelId');
+    assert.equal(h.values.modelProvider, 'sili');
+    assert.equal(h.values.modelId, 'Qwen/Qwen3-8B');
+    const back = await call(h, 'save', { config: { ...initial, modelProvider: '', modelId: '' } });
+    assert.equal(back.body.ok, true, JSON.stringify(back.body));
+    assert.equal(back.body.data.runtime.modelSource, 'default');
+    assert.equal(back.body.data.runtime.model, 'deepseek-account / deepseek-flash');
+    assert.equal(h.values.modelProvider, '');
+    assert.equal(h.values.modelId, '');
   } finally { h.close(); }
 });
 

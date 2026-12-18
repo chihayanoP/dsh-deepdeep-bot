@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "QQ群自动发言机器人",
-    "description": "通过本机 NapCat（OneBot v11）连接 QQ，在手动选定的活跃群中按人设自动发言；提供侧栏配置面板、DSH 凭据保存、跨重启群记忆以及保存和运行异常提示。",
+    "description": "通过本机 NapCat（OneBot v11）连接 QQ，在手动选定的活跃群中按人设自动发言；提供侧栏配置面板、跟随默认或固定 Harness/自定义模型的选择、DSH 凭据保存、跨重启群记忆以及保存和运行异常提示。",
     "detail": "docs/DETAIL.md"
   }
 }

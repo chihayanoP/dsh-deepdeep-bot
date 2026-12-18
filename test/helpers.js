@@ -27,10 +27,26 @@ export class FakeModel {
     this.handler = handler ?? (() => '我在呢，怎么啦？');
     this.calls = [];
     this.inspections = 0;
+    this.selections = [];
+    this.catalog = {
+      default: { provider: 'fake-provider', model: 'fake-model', label: 'fake-provider / fake-model' },
+      models: [
+        { provider: 'fake-provider', providerName: 'Fake', id: 'fake-model', name: 'Fake Model' },
+        { provider: 'sili', providerName: '硅基流动', id: 'Qwen/Qwen3-8B', name: 'Qwen/Qwen3-8B' },
+      ],
+      errors: [],
+    };
   }
-  async inspect() {
+  async inspect(selection) {
     this.inspections += 1;
-    return { provider: 'fake-provider', model: 'fake-model', label: 'fake-provider / fake-model' };
+    this.selections.push(selection);
+    if (selection?.provider && selection?.model) {
+      return { provider: selection.provider, model: selection.model, label: `${selection.provider} / ${selection.model}`, source: 'fixed' };
+    }
+    return { provider: 'fake-provider', model: 'fake-model', label: 'fake-provider / fake-model', source: 'default' };
+  }
+  async listCatalog() {
+    return this.catalog;
   }
   async generate(options) {
     this.calls.push(options);

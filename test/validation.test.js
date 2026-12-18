@@ -14,9 +14,17 @@ test('configuration validation trims and dedupes names/groups and preserves chos
   assert.equal(out.probabilityPercent, 5);
   assert.equal(out.cooldownSeconds, 60);
   assert.equal(out.hourlyLimit, 6);
-  // Older saved configs without follow-up settings pick up the enabled defaults.
+  // Older saved configs without follow-up or model settings pick up the enabled defaults.
   assert.equal(out.chatWindowSeconds, 180);
   assert.equal(out.chatMaxReplies, 10);
+  assert.equal(out.modelProvider, '');
+  assert.equal(out.modelId, '');
+  const pinned = validateConfig({ ...valid, modelProvider: ' sili ', modelId: ' Qwen/Qwen3-8B ' }, {}, { token: '' });
+  assert.equal(pinned.modelProvider, 'sili');
+  assert.equal(pinned.modelId, 'Qwen/Qwen3-8B');
+  const cleared = validateConfig({ ...valid, modelProvider: '', modelId: '' }, {}, { token: '' });
+  assert.equal(cleared.modelProvider, '');
+  assert.equal(cleared.modelId, '');
   const explicit = validateConfig({ ...valid, chatWindowSeconds: '0', chatMaxReplies: '3' }, {}, { token: '' });
   assert.equal(explicit.chatWindowSeconds, 0);
   assert.equal(explicit.chatMaxReplies, 3);
@@ -33,6 +41,8 @@ test('validation rejects unsafe or malformed account, gateway, names, persona an
     [{ cooldownSeconds: -1 }, 'cooldownSeconds'], [{ cooldownSeconds: 86401 }, 'cooldownSeconds'], [{ hourlyLimit: -1 }, 'hourlyLimit'], [{ hourlyLimit: 1001 }, 'hourlyLimit'],
     [{ chatWindowSeconds: -1 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 3601 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 1.5 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 'abc' }, 'chatWindowSeconds'],
     [{ chatMaxReplies: -1 }, 'chatMaxReplies'], [{ chatMaxReplies: 51 }, 'chatMaxReplies'], [{ chatMaxReplies: 1.5 }, 'chatMaxReplies'], [{ chatMaxReplies: '' }, 'chatMaxReplies'],
+    [{ modelProvider: 'sili', modelId: '' }, 'modelId'], [{ modelProvider: '', modelId: 'Qwen/Qwen3-8B' }, 'modelProvider'], [{ modelProvider: 1 }, 'modelProvider'], [{ modelId: ['x'] }, 'modelId'],
+    [{ modelProvider: 'a'.repeat(129) }, 'modelProvider'], [{ modelId: 'm'.repeat(257) }, 'modelId'], [{ modelProvider: 'sili\nx' }, 'modelProvider'], [{ modelId: 'bad\u0007id' }, 'modelId'],
   ];
   for (const [patch, field] of cases) {
     assert.throws(() => validateConfig({ ...valid, ...patch }, {}, { token: '' }), (error) => error instanceof ValidationError && error.field === field, JSON.stringify(patch));
