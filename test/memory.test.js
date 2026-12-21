@@ -11,7 +11,7 @@ test('rolling memory: raw window obeys max count, older messages are summarized 
     const count = user.includes('旧摘要') && !user.includes('【旧摘要】\n（无）') ? '合并版' : '初始版';
     return `${count}：大家约好周五一起打游戏。`;
   });
-  const h = createHarness(gateway, { model, config: { probabilityPercent: 0 }, runtimeOptions: { rawMaxMessages: 3, rawRetentionMs: 10_000, summaryRetryMs: 500 } });
+  const h = createHarness(gateway, { model, config: { probabilityPercent: 0 }, runtimeOptions: { rawMaxMessages: 3, summaryBatchMessages: 1, rawRetentionMs: 10_000, summaryRetryMs: 500 } });
   try {
     await h.runtime.start();
     for (let i = 1; i <= 3; i += 1) h.event({ text: `普通消息${i}`, messageId: 100 + i });
@@ -59,7 +59,7 @@ test('summary failure keeps pending raw beyond soft limit, reports warning/error
     if (failSummary) throw new Error('模拟摘要模型失败');
     return '恢复后的长期摘要。';
   });
-  const h = createHarness(gateway, { model, runtimeOptions: { rawMaxMessages: 2, rawRetentionMs: 60_000, summaryRetryMs: 5000 } });
+  const h = createHarness(gateway, { model, runtimeOptions: { rawMaxMessages: 2, summaryBatchMessages: 1, rawRetentionMs: 60_000, summaryRetryMs: 5000 } });
   try {
     await h.runtime.start();
     h.event({ text: '原文一', messageId: 201 });
@@ -120,5 +120,62 @@ test('clearing memory aborts in-flight generation, removes only intended records
     assert.equal(h.storage.peek('10009', '90001').raw[0].text, '另一个账号的记忆');
     const reloaded = new MemoryStorage(h.dir);
     assert.equal(reloaded.peek('10009', '90001').raw.length, 1);
+  } finally { await h.cleanup(); }
+});
+
+test('count compaction batches overflow at 220, retains newest 200, and keeps age expiry independent', async () => {
+  const gateway = await createGateway();
+  const model = new FakeModel(() => '批量摘要');
+  const h = createHarness(gateway, { model, config: { probabilityPercent: 0 } });
+  const raw = () => h.storage.peek('10001', '90001')?.raw ?? [];
+  try {
+    await h.runtime.start();
+    for (let i = 1; i <= 219; i += 1) {
+      h.storage.append('10001', '90001', { id: String(i), at: h.clock.now, senderId: '20002', senderName: '小明', text: `批量消息${i}`, self: false });
+    }
+    h.runtime.tickMemory();
+    assert.equal(model.summaryCalls().length, 0);
+    assert.equal(raw().length, 219);
+    h.event({ text: '批量消息220', messageId: 220 });
+    await waitFor(() => model.summaryCalls().length === 1 && raw().length === 200);
+    assert.deepEqual(raw().map((m) => m.text), Array.from({ length: 200 }, (_, i) => `批量消息${i + 21}`));
+    assert.equal(gateway.sent.length, 0);
+    h.clock.advance(7 * 24 * 60 * 60 * 1000 + 1);
+    h.runtime.tickMemory();
+    await waitFor(() => model.summaryCalls().length === 2 && raw().length === 0);
+  } finally { await h.cleanup(); }
+});
+
+test('batch compaction preserves arrivals and failed originals until retry succeeds', async () => {
+  const gateway = await createGateway();
+  let rejectSummary;
+  const model = new FakeModel((_, count) => count === 1
+    ? new Promise((_, reject) => { rejectSummary = reject; })
+    : '恢复后的批量摘要');
+  const h = createHarness(gateway, { model, config: { probabilityPercent: 0 }, runtimeOptions: { summaryRetryMs: 5000 } });
+  const raw = () => h.storage.peek('10001', '90001')?.raw ?? [];
+  try {
+    await h.runtime.start();
+    for (let i = 1; i <= 220; i += 1) {
+      h.storage.append('10001', '90001', { id: String(i), at: h.clock.now, senderId: '20002', senderName: '小明', text: `重试消息${i}`, self: false });
+    }
+    h.runtime.tickMemory();
+    await waitFor(() => typeof rejectSummary === 'function');
+    h.event({ text: '重试消息221', messageId: 221 });
+    h.event({ text: '重试消息222', messageId: 222 });
+    await waitFor(() => raw().length === 222);
+    rejectSummary(new Error('模拟批量摘要失败'));
+    await waitFor(() => Boolean(h.runtime.snapshot().memory[0]?.warning));
+    assert.equal(raw().length, 222);
+    assert.equal(h.runtime.snapshot().memory[0].retryAt, h.clock.now + 5000);
+    h.runtime.tickMemory();
+    assert.equal(model.summaryCalls().length, 1);
+    h.clock.advance(5001);
+    h.runtime.tickMemory();
+    await waitFor(() => model.summaryCalls().length === 2 && raw().length === 200);
+    assert.deepEqual(raw().map((m) => m.text), Array.from({ length: 200 }, (_, i) => `重试消息${i + 23}`));
+    assert.deepEqual(h.runtime.snapshot().usage.totals, { replyRequests: 0, summaryRequests: 2, sent: 0, silent: 0, replyFailures: 0, summaryCompleted: 1, summaryFailures: 1 });
+    assert.equal(h.runtime.snapshot().memory[0].retryAt, null);
+    assert.equal(gateway.sent.length, 0);
   } finally { await h.cleanup(); }
 });

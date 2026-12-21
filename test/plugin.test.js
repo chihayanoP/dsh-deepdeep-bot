@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { apply, Config, name as pluginName } from '../index.js';
 import { tempDir } from './helpers.js';
 
-const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '' };
+const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, ordinaryAttemptLimit: 0, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '' };
 
 function harness({ values = initial, editorFail = false, credentialFail = false, llm, defaultModel } = {}) {
   const dir = tempDir();
@@ -75,11 +75,14 @@ test('host bundle registers authenticated RPC and saves settings/token without l
     assert.equal(off.body.ok, true);
     assert.equal(off.body.data.runtime.status, 'stopped');
     assert.equal(off.body.data.tokenConfigured, false);
-    const saved = await call(h, 'save', { config: { ...initial, persona: '新人设内容', probabilityPercent: 12, chatWindowSeconds: 240, chatMaxReplies: 8 }, accessToken: 'super-secret-token' });
+    const saved = await call(h, 'save', { config: { ...initial, persona: '新人设内容', probabilityPercent: 12, ordinaryAttemptLimit: 15, chatWindowSeconds: 240, chatMaxReplies: 8 }, accessToken: 'super-secret-token' });
     assert.equal(saved.body.ok, true, JSON.stringify(saved.body));
     assert.equal(saved.body.data.tokenConfigured, true);
     assert.equal(saved.body.data.config.persona, '新人设内容');
     assert.equal(saved.body.data.config.probabilityPercent, 12);
+    assert.equal(saved.body.data.config.ordinaryAttemptLimit, 15);
+    assert.equal(h.values.ordinaryAttemptLimit, 15);
+    assert.equal(off.body.data.usage.totals.replyRequests, 0);
     assert.equal(saved.body.data.config.chatWindowSeconds, 240);
     assert.equal(saved.body.data.config.chatMaxReplies, 8);
     assert.equal(saved.body.data.config.modelProvider, '');

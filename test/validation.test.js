@@ -14,6 +14,7 @@ test('configuration validation trims and dedupes names/groups and preserves chos
   assert.equal(out.probabilityPercent, 5);
   assert.equal(out.cooldownSeconds, 60);
   assert.equal(out.hourlyLimit, 6);
+  assert.equal(out.ordinaryAttemptLimit, 0);
   // Older saved configs without follow-up or model settings pick up the enabled defaults.
   assert.equal(out.chatWindowSeconds, 180);
   assert.equal(out.chatMaxReplies, 10);
@@ -38,7 +39,7 @@ test('validation rejects unsafe or malformed account, gateway, names, persona an
     [{ botNames: [] }, 'botNames'], [{ botNames: [' ', '深'] }, 'botNames'], [{ botNames: ['a'.repeat(25)] }, 'botNames'],
     [{ persona: '   ' }, 'persona'], [{ persona: '字'.repeat(4001) }, 'persona'],
     [{ probabilityPercent: 101 }, 'probabilityPercent'], [{ probabilityPercent: 1.5 }, 'probabilityPercent'], [{ probabilityPercent: -1 }, 'probabilityPercent'],
-    [{ cooldownSeconds: -1 }, 'cooldownSeconds'], [{ cooldownSeconds: 86401 }, 'cooldownSeconds'], [{ hourlyLimit: -1 }, 'hourlyLimit'], [{ hourlyLimit: 1001 }, 'hourlyLimit'],
+    [{ cooldownSeconds: -1 }, 'cooldownSeconds'], [{ cooldownSeconds: 86401 }, 'cooldownSeconds'], [{ hourlyLimit: -1 }, 'hourlyLimit'], [{ hourlyLimit: 1001 }, 'hourlyLimit'], [{ ordinaryAttemptLimit: -1 }, 'ordinaryAttemptLimit'], [{ ordinaryAttemptLimit: 1001 }, 'ordinaryAttemptLimit'], [{ ordinaryAttemptLimit: '' }, 'ordinaryAttemptLimit'],
     [{ chatWindowSeconds: -1 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 3601 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 1.5 }, 'chatWindowSeconds'], [{ chatWindowSeconds: 'abc' }, 'chatWindowSeconds'],
     [{ chatMaxReplies: -1 }, 'chatMaxReplies'], [{ chatMaxReplies: 51 }, 'chatMaxReplies'], [{ chatMaxReplies: 1.5 }, 'chatMaxReplies'], [{ chatMaxReplies: '' }, 'chatMaxReplies'],
     [{ modelProvider: 'sili', modelId: '' }, 'modelId'], [{ modelProvider: '', modelId: 'Qwen/Qwen3-8B' }, 'modelProvider'], [{ modelProvider: 1 }, 'modelProvider'], [{ modelId: ['x'] }, 'modelId'],

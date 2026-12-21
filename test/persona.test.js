@@ -200,3 +200,38 @@ test('direct mentions and follow-ups never accept the silence marker as a reply'
     assert.equal(gateway.sent.length, 3);
   } finally { await h.cleanup(); }
 });
+
+test('optional ordinary generation budget counts silence and errors but not direct mentions', async () => {
+  const gateway = await createGateway();
+  let ordinary = 0;
+  const model = new FakeModel(({ system }) => {
+    if (!system.includes('这次只是普通消息的插话机会')) return '点名回复';
+    ordinary += 1;
+    if (ordinary === 1 || ordinary === 3) return '[不接话]';
+    throw new Error('模拟模型失败');
+  });
+  const h = createHarness(gateway, { model, config: { probabilityPercent: 100, cooldownSeconds: 0, hourlyLimit: 6, ordinaryAttemptLimit: 2, chatWindowSeconds: 0 } });
+  try {
+    await h.runtime.start();
+    h.event({ text: '普通一', messageId: 901 });
+    await waitFor(() => model.replyCalls().length === 1 && !h.runtime.groupStates.get('90001').busy);
+    h.event({ text: '普通二', messageId: 902 });
+    await waitFor(() => model.replyCalls().length === 2 && !h.runtime.groupStates.get('90001').busy);
+    h.event({ text: '普通三', messageId: 903 });
+    await waitFor(() => h.storage.peek('10001', '90001').raw.some((m) => m.text === '普通三'));
+    assert.equal(model.replyCalls().length, 2);
+    h.event({ text: '小深 预算点名', messageId: 904 });
+    await waitFor(() => gateway.sent.length === 1 && !h.runtime.groupStates.get('90001').busy);
+    h.clock.advance(60 * 60 * 1000 + 1);
+    h.event({ text: '新小时普通消息', messageId: 905 });
+    await waitFor(() => model.replyCalls().length === 4 && !h.runtime.groupStates.get('90001').busy);
+    assert.equal(gateway.sent.length, 1);
+    const usage = h.runtime.snapshot().usage;
+    assert.deepEqual(usage.totals, { replyRequests: 4, summaryRequests: 0, sent: 1, silent: 2, replyFailures: 1, summaryCompleted: 0, summaryFailures: 0 });
+    assert.equal(usage.groups[0].ordinaryAttemptsLastHour, 1);
+    assert.equal(usage.groups[0].ordinarySentLastHour, 0);
+    assert.equal(usage.groups[0].busy, false);
+    h.runtime.stop();
+    assert.equal(h.runtime.snapshot().usage.totals.replyRequests, 0);
+  } finally { await h.cleanup(); }
+});

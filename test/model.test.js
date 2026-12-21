@@ -120,7 +120,7 @@ test('bot runtime uses the pinned model for replies and memory summaries, then a
   const gateway = await createGateway({ loginQQ: '10001' });
   const harness = createHarness(gateway, {
     config: { probabilityPercent: 0, modelProvider: 'sili', modelId: 'Qwen/Qwen3-8B' },
-    runtimeOptions: { rawMaxMessages: 1, rawRetentionMs: 60_000, summaryRetryMs: 5000 },
+    runtimeOptions: { rawMaxMessages: 1, summaryBatchMessages: 1, rawRetentionMs: 60_000, summaryRetryMs: 5000 },
   });
   try {
     const started = await harness.runtime.start();

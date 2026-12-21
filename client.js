@@ -56,6 +56,7 @@ window.__ModuleLoader__.load({
         probabilityPercent: config.probabilityPercent ?? 5,
         cooldownSeconds: config.cooldownSeconds ?? 60,
         hourlyLimit: config.hourlyLimit ?? 6,
+        ordinaryAttemptLimit: config.ordinaryAttemptLimit ?? 0,
         chatWindowSeconds: config.chatWindowSeconds ?? 180,
         chatMaxReplies: config.chatMaxReplies ?? 10,
         modelProvider: typeof config.modelProvider === 'string' ? config.modelProvider : '',
@@ -137,6 +138,8 @@ window.__ModuleLoader__.load({
       const [tokenInput, setTokenInput] = useState('');
       const [clearToken, setClearToken] = useState(false);
       const [manualGroup, setManualGroup] = useState('');
+      const [groupSearch, setGroupSearch] = useState('');
+      const [onlySelected, setOnlySelected] = useState(false);
       const [dirty, setDirty] = useState(false);
       const [busy, setBusy] = useState('');
       const [toast, setToast] = useState(null);
@@ -221,6 +224,7 @@ window.__ModuleLoader__.load({
           const next = await rpc('save', payload);
           setState(next);
           setDraft(fromConfig(next.config));
+          setExpanded({});
           setTokenInput('');
           setClearToken(false);
           dirtyRef.current = false;
@@ -315,7 +319,7 @@ window.__ModuleLoader__.load({
       }
 
       async function toggleSummary(groupId) {
-        if (Object.prototype.hasOwnProperty.call(expanded, groupId)) {
+        if (expanded[groupId]?.account === state.config.botQQ && expanded[groupId]?.updatedAt === state.memory.find((item) => item.groupId === groupId)?.summaryUpdatedAt) {
           setExpanded((prev) => { const next = { ...prev }; delete next[groupId]; return next; });
           return;
         }
@@ -323,7 +327,7 @@ window.__ModuleLoader__.load({
         try {
           const detail = await rpc('memoryDetail', { groupId });
           setState(detail.state);
-          setExpanded((prev) => ({ ...prev, [groupId]: detail.summary || '（该群尚无长期摘要，目前只有近期原文）' }));
+          setExpanded((prev) => ({ ...prev, [groupId]: { account: detail.state.config.botQQ, updatedAt: detail.summaryUpdatedAt, text: detail.summary || '（该群尚无长期摘要，目前只有近期原文）' } }));
         } catch (error) { notify('error', `读取摘要失败：${error.message}`); }
         finally { setBusy(''); }
       }
@@ -375,6 +379,11 @@ window.__ModuleLoader__.load({
       const status = runtime.status;
       const groupLabel = (id) => state.groups.find((item) => item.groupId === id)?.groupName || `群 ${id}`;
       const catalogIds = new Set(state.groups.map((item) => item.groupId));
+      const query = groupSearch.trim().toLocaleLowerCase();
+      const visibleGroups = state.groups.filter((item) => (!onlySelected || draft.activeGroups.includes(item.groupId)) && (!query || String(item.groupId).includes(query) || String(item.groupName || '').toLocaleLowerCase().includes(query)));
+      const usage = state.usage;
+      const memoryTarget = state.memoryPolicy?.target ?? 200;
+      const memoryTrigger = memoryTarget + (state.memoryPolicy?.batchSize ?? 20);
       const modelCatalog = state.modelCatalog && typeof state.modelCatalog === 'object' ? state.modelCatalog : {};
       const catalogModels = Array.isArray(modelCatalog.models) ? modelCatalog.models : [];
       const modelCatalogErrors = Array.isArray(modelCatalog.errors) ? modelCatalog.errors : [];
@@ -445,6 +454,27 @@ window.__ModuleLoader__.load({
                   busy === 'run' ? '处理中…' : runtime.running ? '停止运行' : '启动机器人'),
               ),
             ),
+
+            usage ? h('section', { className: 'qqbot-usage-card', 'aria-labelledby': 'qqbot-usage-title' },
+              h('div', { className: 'qqbot-usage-head' }, h('h2', { id: 'qqbot-usage-title', className: 'qqbot-section-title' }, '运行用量'), h('span', { className: 'qqbot-badge-neutral' }, runtime.running ? '本次运行 · 当前活跃群' : '未运行')),
+              h('div', { className: 'qqbot-usage-grid' },
+                ...[['回复生成尝试', usage.totals.replyRequests], ['摘要生成尝试', usage.totals.summaryRequests], ['成功发言', usage.totals.sent], ['主动沉默', usage.totals.silent], ['回复异常', usage.totals.replyFailures], ['摘要成功 / 异常', `${usage.totals.summaryCompleted} / ${usage.totals.summaryFailures}`]].map(([label, count]) =>
+                  h('div', { key: label, className: 'qqbot-usage-stat' }, h('span', null, label), h('strong', null, String(count)))),
+              ),
+              h('p', { className: 'qqbot-hint' }, '统计插件发起的模型生成尝试（含失败或取消），不是服务商实际计费次数或 Token。统计只涵盖当前已保存的活跃群，停止、重启或切换账号会清零。'),
+              usage.groups.length > 0 ? h('details', { className: 'qqbot-persona-guide' },
+                h('summary', null, '查看各群详细用量与额度'),
+                h('div', { className: 'qqbot-usage-groups' }, usage.groups.map((item) =>
+                  h('div', { key: item.groupId, className: 'qqbot-usage-group' },
+                    h('strong', null, item.groupName || `群 ${item.groupId}`),
+                    h('small', null, item.groupId),
+                    h('span', null, `回复尝试 ${item.replyRequests} · 摘要尝试 ${item.summaryRequests} · 发言 ${item.sent} · 沉默 ${item.silent}`),
+                    h('span', null, `最近一小时：普通发言 ${item.ordinarySentLastHour}/${saved.hourlyLimit}；普通生成 ${item.ordinaryAttemptsLastHour === 1000 ? '≥1000' : item.ordinaryAttemptsLastHour}/${saved.ordinaryAttemptLimit || '不限'}`),
+                    h('span', null, item.busy ? '正在生成回复' : item.summarizing ? '正在整理摘要' : '当前空闲'),
+                  ),
+                )),
+              ) : null,
+            ) : null,
 
             err ? h('div', { className: 'qqbot-alert', role: 'alert' },
               h('div', { className: 'qqbot-alert-body' },
@@ -540,6 +570,9 @@ window.__ModuleLoader__.load({
                   h(Field, { id: 'qqbot-hourly', label: '每小时普通插话上限', hint: '只统计成功发出的普通概率插话，不含点名、续聊或选择不发言；填 0 表示不主动插话。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-hourly', className: `qqbot-input${saveError?.field === 'hourlyLimit' ? ' is-error' : ''}`, type: 'number', min: 0, max: 1000, step: 1, value: draft.hourlyLimit, disabled: disabledForm, onChange: (event) => patchDraft({ hourlyLimit: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '条 / 小时')),
                   ),
+                  h(Field, { id: 'qqbot-attempt-limit', label: '每小时普通生成尝试上限', hint: '每群独立计数，沉默、失败和成功的普通生成都计入；不限制点名、续聊或摘要。填 0 表示不限。' },
+                    h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-attempt-limit', className: `qqbot-input${saveError?.field === 'ordinaryAttemptLimit' ? ' is-error' : ''}`, type: 'number', min: 0, max: 1000, step: 1, value: draft.ordinaryAttemptLimit, disabled: disabledForm, onChange: (event) => patchDraft({ ordinaryAttemptLimit: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '次 / 小时')),
+                  ),
                   h(Field, { id: 'qqbot-chat-window', label: '点名后续聊时长', hint: '被叫出来后，在这段时间内只接着回点名者的话，对方每次接话都会重新计时；填 0 关闭续聊。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-chat-window', className: `qqbot-input${saveError?.field === 'chatWindowSeconds' ? ' is-error' : ''}`, type: 'number', min: 0, max: 3600, step: 1, value: draft.chatWindowSeconds, disabled: disabledForm, onChange: (event) => patchDraft({ chatWindowSeconds: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '秒')),
                   ),
@@ -548,7 +581,7 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '同群一次只生成一条；忙碌时再次被点名会合并成至多一次后续回复。续聊期间只回点名者，别人仍按普通插话对待；次数用完或安静超时后会停下，再次点名即可重新开启。冷却、小时计数与续聊状态在停止或重启后清零。'),
-                h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '普通插话抽中后只是获得一次考虑机会：模型若觉得没有自然、得体的话可接，会选择不发言，不发送消息、不写入回复记忆，也不触发冷却或占用小时额度；真 @、叫名字和续聊不能跳过。'),
+                h('div', { className: 'qqbot-note' }, h('span', { className: 'qqbot-note-mark', 'aria-hidden': true }, 'i'), '普通插话抽中后只是获得一次考虑机会：模型若觉得没有自然、得体的话可接，会选择不发言，不发送消息、不写入回复记忆，也不触发冷却或占用成功发言额度；但会计入可选生成尝试上限；真 @、叫名字和续聊不能跳过。'),
               ),
 
               h(Section, { index: 5, title: '活跃群白名单', description: '只对这里保存的群发言。其余群的消息在进入模型前丢弃，每次出站前还会再次校验。' },
@@ -559,8 +592,13 @@ window.__ModuleLoader__.load({
                     h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: disabledForm, onClick: addManualGroup }, '添加群号'),
                   ),
                 ),
-                state.groups.length > 0 ? h('div', { className: 'qqbot-group-list', role: 'group', 'aria-label': '机器人已加入的群' },
-                  state.groups.map((group) => {
+                state.groups.length > 0 ? h('div', { className: 'qqbot-group-tools' },
+                  h('input', { className: 'qqbot-input qqbot-group-search', type: 'search', placeholder: '搜索群名或群号', 'aria-label': '搜索群名或群号', value: groupSearch, onChange: (event) => setGroupSearch(event.target.value) }),
+                  h('label', { className: 'qqbot-check' }, h('input', { type: 'checkbox', checked: onlySelected, onChange: (event) => setOnlySelected(event.target.checked) }), '仅看已选'),
+                  h('span', { className: 'qqbot-hint' }, `${visibleGroups.length} / ${state.groups.length} 群`),
+                ) : null,
+                visibleGroups.length > 0 ? h('div', { className: 'qqbot-group-list', role: 'group', 'aria-label': '机器人已加入的群' },
+                  visibleGroups.map((group) => {
                     const checked = draft.activeGroups.includes(group.groupId);
                     return h('label', { key: group.groupId, className: `qqbot-group-option${checked ? ' is-checked' : ''}` },
                       h('input', { type: 'checkbox', checked, disabled: disabledForm, onChange: () => toggleGroup(group.groupId) }),
@@ -570,7 +608,7 @@ window.__ModuleLoader__.load({
                       ),
                     );
                   }),
-                ) : h('div', { className: 'qqbot-empty-inline' }, '还没有从 NapCat 读取群列表。可以在准备好网关后点击上方按钮，也可以直接手动补填群号。'),
+                ) : h('div', { className: 'qqbot-empty-inline' }, state.groups.length > 0 ? '没有匹配的群。可清空搜索或取消“仅看已选”。' : '还没有从 NapCat 读取群列表。可以在准备好网关后点击上方按钮，也可以直接手动补填群号。'),
                 h('div', { className: 'qqbot-selected-head' }, h('span', null, '已选活跃群'), h('span', { className: 'qqbot-count-pill' }, String(draft.activeGroups.length))),
                 draft.activeGroups.length > 0 ? h('div', { className: 'qqbot-chips' },
                   draft.activeGroups.map((id) => h('span', { key: id, className: `qqbot-chip qqbot-chip-removable${catalogIds.has(id) ? '' : ' is-manual'}` },
@@ -581,10 +619,12 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '从已保存的活跃列表中移出群并保存，会立即停止处理并永久删除该群的原文和长期摘要；换机器人账号不会清空旧账号记忆，但新账号无法读取。'),
               ),
 
-              h(Section, { index: 6, title: '长期记忆', description: '每个机器人账号下的每个群独立保存：近期原文保留 7 天且最多 200 条，更早内容由机器人当前选用的模型整理成长期摘要。记忆仅保存在本机，不做额外磁盘加密。' },
+              h(Section, { index: 6, title: '长期记忆', description: '每个机器人账号下的每个群独立保存：近期原文保留窗口为 7 天、目标 200 条；累计到 220 条时批量整理超出的旧原文，过期原文仍独立整理；整理期间或失败时可能暂存更多原文。更早内容由机器人当前选用的模型整理成长期摘要。记忆仅保存在本机，不做额外磁盘加密。' },
                 state.memory.length === 0 ? h('div', { className: 'qqbot-empty-inline' }, '当前机器人账号还没有群聊记忆。启动后只会在活跃群里积累，停机期间的消息不会补记。') : h('div', { className: 'qqbot-memory-list' },
                   state.memory.map((item) => {
-                    const open = Object.prototype.hasOwnProperty.call(expanded, item.groupId);
+                    const detail = expanded[item.groupId];
+                    const open = detail?.account === state.config.botQQ;
+                    const stale = open && detail.updatedAt !== item.summaryUpdatedAt;
                     return h('div', { key: item.groupId, className: `qqbot-memory-item${item.warning ? ' has-warning' : ''}` },
                       h('div', { className: 'qqbot-memory-head' },
                         h('div', { className: 'qqbot-memory-title' },
@@ -592,20 +632,21 @@ window.__ModuleLoader__.load({
                           h('small', null, `${item.groupId}${item.active ? '' : ' · 已不在活跃列表'}`),
                         ),
                         h('div', { className: 'qqbot-memory-actions' },
-                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: busy === `detail-${item.groupId}` || busy === 'modal', onClick: () => void toggleSummary(item.groupId) }, open ? '收起摘要' : busy === `detail-${item.groupId}` ? '读取中…' : '查看摘要'),
+                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: busy === `detail-${item.groupId}` || busy === 'modal', 'aria-expanded': open && !stale, onClick: () => void toggleSummary(item.groupId) }, busy === `detail-${item.groupId}` ? '读取中…' : stale ? '重新读取摘要' : open ? '收起摘要' : '查看摘要'),
                           h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空该群长期记忆？', message: `将永久删除「${groupLabel(item.groupId)}」的 ${item.rawCount} 条近期原文和全部长期摘要，无法恢复。机器人仍可继续在这个群聊天，但会从空白记忆重新开始。`, confirmLabel: '永久清空该群记忆', danger: true, action: 'clearGroup', groupId: item.groupId }) }, '清空该群'),
                         ),
                       ),
                       h('div', { className: 'qqbot-memory-stats' },
-                        h('span', { className: `qqbot-stat${item.rawCount > 200 ? ' is-over' : ''}` }, h('b', null, item.rawCount), ' 条原文', h('small', null, ' / 上限 200')),
+                        h('span', { className: `qqbot-stat${item.rawCount >= memoryTrigger ? ' is-over' : ''}` }, h('b', null, item.rawCount), ' 条原文', h('small', null, ` / 目标 ${memoryTarget}`)),
+                        !item.summarizing && !item.warning && item.rawCount >= memoryTarget && item.rawCount < memoryTrigger ? h('span', { className: 'qqbot-badge-neutral' }, `再累积 ${memoryTrigger - item.rawCount} 条触发批量整理`) : null,
                         h('span', { className: 'qqbot-stat' }, h('b', null, item.summaryChars), ' 字摘要'),
                         h('span', { className: 'qqbot-stat-muted' }, '摘要更新：', formatShortTime(item.summaryUpdatedAt)),
                         item.summarizing ? h('span', { className: 'qqbot-badge-info' }, '正在整理记忆…') : null,
                       ),
-                      item.warning ? h('div', { className: 'qqbot-memory-warning', role: 'status' }, `记忆整理失败：${item.warning.message}。待整理的 ${item.rawCount} 条原文已保留，稍后会自动再试。`) : null,
+                      item.warning ? h('div', { className: 'qqbot-memory-warning', role: 'status' }, `记忆整理失败：${item.warning.message}。当前 ${item.rawCount} 条原文已保留。${item.retryAt ? `最早重试时间：${formatTime(item.retryAt)}（收到消息或定时检查时重试）。` : '稍后会自动再试。'}`) : null,
                       open ? h('div', { className: 'qqbot-summary-box' },
                         h('div', { className: 'qqbot-summary-label' }, '模型整理的长期摘要（仅供参考）'),
-                        h('div', { className: 'qqbot-summary-text' }, expanded[item.groupId]),
+                        h('div', { className: 'qqbot-summary-text' }, stale ? '摘要已更新，点击“重新读取摘要”查看最新版本。' : detail.text),
                       ) : null,
                     );
                   }),
@@ -675,6 +716,16 @@ window.__ModuleLoader__.load({
 .qqbot-runtime-meta b{font-weight:550;color:var(--dsw-alias-label-primary)}
 .qqbot-sep{opacity:.5}
 .qqbot-runtime-actions{flex:0 0 auto}
+.qqbot-usage-card{padding:17px 20px;margin-bottom:18px;border-radius:15px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.qqbot-usage-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.qqbot-usage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr));gap:8px}
+.qqbot-usage-stat{padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;gap:4px;min-width:0}
+.qqbot-usage-stat span{color:var(--dsw-alias-label-secondary);font-size:12px}
+.qqbot-usage-stat strong{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.qqbot-usage-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:8px;padding-bottom:12px}
+.qqbot-usage-group{display:flex;flex-direction:column;gap:3px;font-size:12px;padding:10px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;overflow-wrap:anywhere}
+.qqbot-usage-group small,.qqbot-usage-group span{color:var(--dsw-alias-label-secondary)}
+.qqbot-group-search{flex:1 1 180px;width:auto;min-width:0}
 .qqbot-alert{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:15px 17px;margin-bottom:18px;border-radius:13px;color:var(--dsw-alias-state-error-primary);border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 34%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,var(--dsw-alias-bg-layer-1))}
 .qqbot-alert-body{min-width:0;flex:1}
 .qqbot-alert strong{display:block;font-size:13.5px;margin-bottom:2px}
