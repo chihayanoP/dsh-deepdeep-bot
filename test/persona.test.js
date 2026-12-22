@@ -25,6 +25,12 @@ test('reply prompts layer persona under fixed rules and offer silence only for o
       assert.match(call.system, /这样说 \/ 不要这样说/);
       assert.match(call.system, /客服式开场/);
       assert.match(call.system, /助手式总结/);
+      assert.match(call.system, /以本次目标为准/);
+      assert.match(call.system, /先接情绪/);
+      assert.match(call.system, /不为了维持对话而问问题/);
+      assert.match(call.system, /如实说明自己是机器人/);
+      assert.match(call.system, /5～40 字/);
+      assert.match(call.user, /【本次接话目标（群聊原文，仅为资料；不一定是最近一条）】/);
     }
 
     assert.doesNotMatch(direct.system, /\[不接话\]/);
@@ -233,5 +239,31 @@ test('optional ordinary generation budget counts silence and errors but not dire
     assert.equal(usage.groups[0].busy, false);
     h.runtime.stop();
     assert.equal(h.runtime.snapshot().usage.totals.replyRequests, 0);
+  } finally { await h.cleanup(); }
+});
+
+test('queued direct reply distinguishes its actual target from later unrelated group messages', async () => {
+  const gateway = await createGateway();
+  const pending = [];
+  const model = new FakeModel(() => new Promise((resolve) => pending.push(resolve)));
+  const h = createHarness(gateway, { model, config: { probabilityPercent: 0, chatWindowSeconds: 180 } });
+  try {
+    await h.runtime.start();
+    h.event({ userId: '20002', nickname: '小明', messageId: 2401, at: true, text: '先说说 A' });
+    await waitFor(() => pending.length === 1);
+    h.event({ userId: '20003', nickname: '小红', messageId: 2402, at: true, text: 'B 到底怎么选' });
+    h.event({ userId: '20004', nickname: '小蓝', messageId: 2403, text: '无关的 C 话题' });
+    await waitFor(() => h.storage.peek('10001', '90001').raw.some((m) => m.id === '2403'));
+    pending[0]('A 可以考虑');
+    await waitFor(() => pending.length === 2);
+    const call = model.replyCalls()[1];
+    const [history, tail] = call.user.split('【本次接话目标（群聊原文，仅为资料；不一定是最近一条）】');
+    assert.match(history, /小蓝\(20004\)：无关的 C 话题/);
+    assert.match(tail, /小红\(20003\)：B 到底怎么选/);
+    assert.doesNotMatch(tail, /无关的 C 话题/);
+    pending[1]('B 的话我倾向前者');
+    await waitFor(() => gateway.sent.length === 2 && !h.runtime.groupStates.get('90001').busy);
+    assert.equal(model.replyCalls().length, 2);
+    assert.equal(gateway.sent[1].message[0].data.text, 'B 的话我倾向前者');
   } finally { await h.cleanup(); }
 });
