@@ -20,6 +20,7 @@ export const Config = Schema.object({
   cooldownSeconds: Schema.number().default(CONFIG_DEFAULTS.cooldownSeconds).volatile(),
   hourlyLimit: Schema.number().default(CONFIG_DEFAULTS.hourlyLimit).volatile(),
   ordinaryAttemptLimit: Schema.number().default(CONFIG_DEFAULTS.ordinaryAttemptLimit).volatile(),
+  affectionEnabled: Schema.boolean().default(CONFIG_DEFAULTS.affectionEnabled).volatile(),
   chatWindowSeconds: Schema.number().default(CONFIG_DEFAULTS.chatWindowSeconds).volatile(),
   chatMaxReplies: Schema.number().default(CONFIG_DEFAULTS.chatMaxReplies).volatile(),
   modelProvider: Schema.string().default(CONFIG_DEFAULTS.modelProvider).volatile(),
@@ -64,6 +65,7 @@ function readConfig(config) {
     cooldownSeconds: read('cooldownSeconds'),
     hourlyLimit: read('hourlyLimit'),
     ordinaryAttemptLimit: read('ordinaryAttemptLimit'),
+    affectionEnabled: read('affectionEnabled'),
     chatWindowSeconds: read('chatWindowSeconds'),
     chatMaxReplies: read('chatMaxReplies'),
     modelProvider: read('modelProvider'),
@@ -109,7 +111,7 @@ export function apply(ctx, config) {
     const accountChanged = before.botQQ !== next.botQQ;
     const removed = accountChanged ? [] : before.activeGroups.filter((id) => !next.activeGroups.includes(id));
     if (removed.length > 0 && payload.confirmPurge !== true) {
-      throw new RpcError('CONFIRM_PURGE', `移出 ${removed.length} 个活跃群会立即停止处理并永久删除这些群的原文和摘要，请确认后保存`, { groups: removed });
+      throw new RpcError('CONFIRM_PURGE', `移出 ${removed.length} 个活跃群会立即停止处理并永久删除这些群的原文、摘要和好感度，请确认后保存`, { groups: removed });
     }
     const credentialService = credentials();
     const configEditor = editor();
@@ -140,6 +142,7 @@ export function apply(ctx, config) {
         cooldownSeconds: next.cooldownSeconds,
         hourlyLimit: next.hourlyLimit,
         ordinaryAttemptLimit: next.ordinaryAttemptLimit,
+        affectionEnabled: next.affectionEnabled,
         chatWindowSeconds: next.chatWindowSeconds,
         chatMaxReplies: next.chatMaxReplies,
         modelProvider: next.modelProvider,
@@ -189,6 +192,10 @@ export function apply(ctx, config) {
         if (!detail) throw new RpcError('NOT_FOUND', '该群当前没有保存的记忆');
         return { ...detail, state: runtime.snapshot() };
       }
+      case 'affectionDetail':
+        return runtime.affectionDetail(payload);
+      case 'setAffection':
+        return runtime.setAffection(payload);
       case 'clearGroupMemory':
         return runtime.clearGroupMemory(String(payload.groupId ?? ''));
       case 'clearAllMemory':

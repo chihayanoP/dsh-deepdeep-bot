@@ -84,7 +84,8 @@ test('ordinary silence sends nothing, writes no self memory and consumes neither
     // A skipped attempt does not start cooldown or use the single hourly slot: the next message can send immediately.
     mode = 'send';
     h.event({ messageId: 2102, text: '晚上吃啥' });
-    await waitFor(() => gateway.sent.length === 1);
+    // The fake gateway observes receipt before the runtime handles its acknowledgement.
+    await waitFor(() => gateway.sent.length === 1 && state.busy === false);
     assert.equal(h.model.replyCalls().length, 2);
     assert.deepEqual(gateway.sent[0].message, [{ type: 'text', data: { text: '那就火锅吧。' } }]);
     assert.equal(state.lastReplyAt, h.clock.now);

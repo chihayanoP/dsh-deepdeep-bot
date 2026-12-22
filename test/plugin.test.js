@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { apply, Config, name as pluginName } from '../index.js';
 import { tempDir } from './helpers.js';
 
-const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, ordinaryAttemptLimit: 0, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '' };
+const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, ordinaryAttemptLimit: 0, affectionEnabled: true, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '' };
 
-function harness({ values = initial, editorFail = false, credentialFail = false, llm, defaultModel } = {}) {
+function harness({ values = initial, editorFail = false, credentialFail = false, llm, defaultModel, seedMemory } = {}) {
   const dir = tempDir();
+  if (seedMemory) { const folder = path.join(dir,'qq-group-bot-data'); fs.mkdirSync(folder); fs.writeFileSync(path.join(folder,'memory.json'), JSON.stringify(seedMemory)); }
   const valuesNow = { ...values };
   const refs = {};
   for (const key of Object.keys(initial)) refs[key] = { get() { return valuesNow[key]; } };
@@ -220,5 +222,33 @@ test('removing active groups requires explicit confirmation; start without model
     assert.equal(unknown.body.ok, false);
     assert.equal(unknown.body.error.code, 'UNKNOWN_ACTION');
     assert.ok(['function', 'object'].includes(typeof Config));
+  } finally { h.close(); }
+});
+
+test('authenticated affection RPC lists only selected account/group, validates stale edits and persists switch', async () => {
+  const h = harness({ seedMemory: { version: 1, accounts: { '123456789': { '90001': { summary: '不作为成员来源', raw: [{ id:'x', at:100, senderId:'20002', senderName:'群友', text:'旧消息', self:false }] } }, '99999': { '90001': { summary:'', raw:[{id:'y',at:100,senderId:'20003',senderName:'其他账号成员',text:'旧消息',self:false}] } } } } });
+  try {
+    const scope = { account:'123456789', groupId:'90001' };
+    const old = await call(h,'affectionDetail',scope);
+    assert.equal(old.body.ok,true);
+    assert.equal(old.body.data.total,1);
+    const member=old.body.data.members[0];
+    assert.equal(member.id,'20002');
+    assert.equal(member.score,50);
+    const body={...scope,memberId:member.id,memberKey:member.key,score:88,version:member.version,expectedScore:member.score,expectedChangeAt:member.changeAt};
+    const updated=await call(h,'setAffection',body);
+    assert.equal(updated.body.ok,true);
+    assert.equal(updated.body.data.score,88);
+    assert.equal((await call(h,'setAffection',body)).body.error.code,'VALIDATION');
+    assert.equal((await call(h,'affectionDetail',{...scope,account:'99999'})).body.error.code,'VALIDATION');
+    assert.equal((await call(h,'affectionDetail',{...scope,groupId:'90002'})).body.error.code,'VALIDATION');
+    const saved=await call(h,'save',{config:{...initial,affectionEnabled:false}});
+    assert.equal(saved.body.ok,true);
+    assert.equal(saved.body.data.config.affectionEnabled,false);
+    assert.equal(h.values.affectionEnabled,false);
+    assert.equal((await call(h,'affectionDetail',scope)).body.data.members[0].score,88);
+    const disk=JSON.parse(fs.readFileSync(path.join(h.dir,'qq-group-bot-data','memory.json'),'utf8'));
+    assert.equal(disk.accounts['123456789']['90001'].members['20002'].score,88);
+    assert.equal(disk.accounts['99999']['90001'].raw[0].senderId,'20003');
   } finally { h.close(); }
 });

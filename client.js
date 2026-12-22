@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
         cooldownSeconds: config.cooldownSeconds ?? 60,
         hourlyLimit: config.hourlyLimit ?? 6,
         ordinaryAttemptLimit: config.ordinaryAttemptLimit ?? 0,
+        affectionEnabled: config.affectionEnabled !== false,
         chatWindowSeconds: config.chatWindowSeconds ?? 180,
         chatMaxReplies: config.chatMaxReplies ?? 10,
         modelProvider: typeof config.modelProvider === 'string' ? config.modelProvider : '',
@@ -134,6 +135,112 @@ window.__ModuleLoader__.load({
         h('label', { htmlFor: id, className: 'qqbot-label' }, label),
         children,
         hint ? h('div', { className: 'qqbot-hint' }, hint) : null,
+      );
+    }
+
+    function AffectionPanel({ state, draft, patchDraft, disabledForm, notify }) {
+      const groups = state.affection?.groups || [];
+      const account = state.config.botQQ;
+      const [selectedGroup, setSelectedGroup] = useState('');
+      const [search, setSearch] = useState('');
+      const [query, setQuery] = useState('');
+      const [page, setPage] = useState(0);
+      const [detail, setDetail] = useState(null);
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState('');
+      const [edit, setEdit] = useState(null);
+      const [refresh, setRefresh] = useState(0);
+      const [saving, setSaving] = useState(false);
+      const groupId = groups.some(g => g.groupId === selectedGroup) ? selectedGroup : groups[0]?.groupId || '';
+      const group = groups.find(g => g.groupId === groupId);
+
+      useEffect(() => {
+        let canceled = false;
+        setEdit(null);
+        setError('');
+        setDetail(null);
+        if (!account || !groupId) { setLoading(false); return undefined; }
+        setLoading(true);
+        rpc('affectionDetail', { account, groupId, query, page }).then(result => {
+          if (canceled) return;
+          setDetail(result);
+          setLoading(false);
+        }).catch(err => {
+          if (canceled) return;
+          setError(err.message);
+          setLoading(false);
+        });
+        return () => { canceled = true; };
+      }, [account, groupId, query, page, refresh]);
+
+      const current = detail?.account === account && detail?.groupId === groupId && detail.query === query ? detail : null;
+      const select = id => { setSelectedGroup(id); setPage(0); setSearch(''); setQuery(''); setEdit(null); };
+      const submitSearch = event => { event?.preventDefault?.(); setQuery(search.trim().toLocaleLowerCase().slice(0, 80)); setPage(0); setRefresh(n => n + 1); };
+      async function save(member) {
+        if (saving || !edit || edit.id !== member.id || !current) return;
+        if (!/^\d{1,3}$/.test(String(edit.value)) || Number(edit.value) > 100) { setError('好感度必须是 0～100 的整数'); return; }
+        setSaving(true);
+        setError('');
+        try {
+          await rpc('setAffection', { account, groupId, memberId: member.id, memberKey: member.key, score: Number(edit.value), version: member.version, expectedScore: member.score, expectedChangeAt: member.changeAt });
+          setEdit(null);
+          setRefresh(n => n + 1);
+          notify('success', '好感度已保存');
+        } catch (err) {
+          setError(err.message);
+          notify('error', err.message);
+        } finally { setSaving(false); }
+      }
+      return h(Section, { index: 7, title: '群成员好感度', description: '每个机器人账号、每个活跃群分别记录。仅是机器人人设互动分数，不代表真实评价；不向群内公布。' },
+        h('label', { className: 'qqbot-aff-toggle' },
+          h('input', { id: 'qqbot-affection-enabled', type: 'checkbox', checked: draft.affectionEnabled !== false, disabled: disabledForm, onChange: ev => patchDraft({ affectionEnabled: ev.target.checked }) }),
+          h('span', null, '启用好感系统'),
+          h('span', { className: 'qqbot-badge-neutral' }, state.affection?.enabled ? '已启用' : '已关闭'),
+        ),
+        h('p', { className: 'qqbot-hint' }, '关闭后不再自动记录或影响语气、接话；已保存分数仍可查看和调整。开关需点击保存配置。默认 50 分，明确友好 @ 加 4，明显不友好 @ 减 8，正常聊天成功回复加 1；同一成员 5 分钟最多自动调整一次。'),
+        h('div', { className: 'qqbot-aff-legend' },
+          ...[['0–19','很冷淡'],['20–39','冷淡'],['40–69','普通'],['70–84','友好'],['85–100','热情']].map(([range,label]) => h('span',{key:range},h('b',null,range),' ',label)),
+        ),
+        groups.length ? h('div', { className: 'qqbot-aff-tools' },
+          h('label', { htmlFor: 'qqbot-aff-group', className: 'qqbot-label' }, '活跃群'),
+          h('select', { id: 'qqbot-aff-group', className: 'qqbot-input', value: groupId, disabled: saving, onChange: ev => select(ev.target.value) },
+            groups.map(g => h('option', { key: g.groupId, value: g.groupId }, `${g.groupName} · ${g.groupId}（${g.count} 人）`))),
+          h('form', { className: 'qqbot-aff-search', onSubmit: submitSearch },
+            h('input', { className: 'qqbot-input', 'aria-label': '搜索好感度成员', placeholder: '昵称或 QQ 号', value: search, maxLength: 80, disabled: saving, onChange: ev => setSearch(ev.target.value) }),
+            h('button', { type: 'submit', className: 'qqbot-btn qqbot-btn-small', disabled: loading || saving }, '搜索'),
+            h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: loading || saving, onClick: () => setRefresh(n => n + 1) }, '刷新'),
+          ),
+          h('div', { className: 'qqbot-hint' }, `已记录 ${group?.count ?? 0} 人 · 本次运行因低好感跳过点名/续聊 ${group?.ignoredThisRun ?? 0} 次`),
+          group?.count >= (state.affection?.memberLimit ?? 5000) ? h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '本群成员记录已达上限，不会再自动新增成员。') : null,
+        ) : h('div', { className: 'qqbot-empty-inline' }, '请先保存至少一个活跃群。'),
+        error ? h('div', { className: 'qqbot-save-error', role: 'alert' }, error) : null,
+        loading ? h('div', { className: 'qqbot-empty-inline', role: 'status' }, '正在读取成员好感度…') : null,
+        current && !loading ? h('div', { className: 'qqbot-aff-list' },
+          current.members.length === 0 ? h('div',{className:'qqbot-empty-inline'},query ? '未找到匹配成员。' : '暂无成员记录，启动后活跃群的发言者将陆续出现。') : null,
+          current.members.map(member => h('div', { className: 'qqbot-aff-member', key: member.id },
+            h('div', { className: 'qqbot-aff-person' },
+              h('strong', null, member.name || member.id),
+              h('small', null, `QQ ${member.id} · 最近发言 ${formatShortTime(member.seenAt)}`),
+              h('small', null, `变动：${member.reason}${member.changeAt === null ? '' : ' · ' + formatShortTime(member.changeAt)}`),
+            ),
+            h('div', { className: 'qqbot-aff-score' },
+              h('div',null,h('b',null,member.score),h('span',null,` / 100 · ${member.level}`)),
+              h('div',{className:'qqbot-aff-track', role:'meter','aria-label':`${member.name || member.id} 好感度`,'aria-valuemin':0,'aria-valuemax':100,'aria-valuenow':member.score},
+                h('div',{style:{width:`${member.score}%`,background:member.score < 40 ? '#799aba' : member.score >= 70 ? '#d587a0' : '#8e9ab4'}})),
+            ),
+            edit?.id === member.id ? h('div',{className:'qqbot-aff-edit'},
+              h('input',{type:'number',min:0,max:100,step:1,className:'qqbot-input',value:edit.value,disabled:saving,'aria-label':`调整 ${member.name || member.id} 的好感度`,onChange:ev=>setEdit({...edit,value:ev.target.value})}),
+              h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:saving,onClick:()=>void save(member)},'保存'),
+              h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:saving,onClick:()=>setEdit(null)},'取消'),
+            ) : h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:saving,onClick:()=>setEdit({id:member.id,value:String(member.score)})},'调整'),
+          )),
+          h('div',{className:'qqbot-aff-pager'},
+            h('span',{className:'qqbot-hint'},`共 ${current.total} 人 · 第 ${current.page + 1}/${Math.max(1,Math.ceil(current.total/current.pageSize))} 页`),
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:saving || current.page === 0,onClick:()=>setPage(current.page-1)},'上一页'),
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:saving || (current.page+1)*current.pageSize>=current.total,onClick:()=>setPage(current.page+1)},'下一页'),
+          ),
+        ) : null,
+        h('p',{className:'qqbot-hint'},'很冷淡时可能跳过 35% 的普通点名和 75% 的续聊，明确求助或问题不跳过；热情时更愿意插话，但仍受普通接话概率、冷却及用量上限控制。清空群记忆会同时清除本群好感度。'),
       );
     }
 
@@ -344,7 +451,7 @@ window.__ModuleLoader__.load({
           setState(next);
           setExpanded((prev) => { const after = { ...prev }; delete after[groupId]; return after; });
           setModal(null);
-          notify('success', '已永久清空该群原文和长期摘要');
+          notify('success', '已永久清空该群原文、长期摘要和好感度');
         } catch (error) { notify('error', `清空失败：${error.message}`); setModal(null); }
         finally { setBusy(''); }
       }
@@ -564,9 +671,9 @@ window.__ModuleLoader__.load({
                 ),
               ),
 
-              h(Section, { index: 4, title: '发言规则', description: '真 @ 或被叫到名字时立即回应，被叫出来后还能和对方续聊一小会；普通消息按概率克制地插话，抽中后模型觉得没话可接时也可以选择不发言。' },
+              h(Section, { index: 4, title: '发言规则', description: '真 @ 或被叫到名字时通常立即回应，被叫出来后还能和对方续聊一小会；启用好感系统时低好感可能跳过普通点名或续聊；普通消息按概率克制地插话，抽中后模型觉得没话可接时也可以选择不发言。' },
                 h('div', { className: 'qqbot-grid qqbot-grid-3' },
-                  h(Field, { id: 'qqbot-prob', label: '普通消息接话概率', hint: '每条符合资格的普通消息独立抽取；抽中后模型仍会判断这次是否适合接话。填 0 可完全关闭普通插话。' },
+                  h(Field, { id: 'qqbot-prob', label: '普通消息接话概率', hint: '每条符合资格的普通消息独立抽取；好感度可调整此概率，抽中后模型仍会判断是否适合接话。填 0 可完全关闭普通插话。' },
                     h('div', { className: 'qqbot-unit-input' }, h('input', { id: 'qqbot-prob', className: `qqbot-input${saveError?.field === 'probabilityPercent' ? ' is-error' : ''}`, type: 'number', min: 0, max: 100, step: 1, value: draft.probabilityPercent, disabled: disabledForm, onChange: (event) => patchDraft({ probabilityPercent: event.target.value }) }), h('span', { className: 'qqbot-unit' }, '%')),
                   ),
                   h(Field, { id: 'qqbot-cooldown', label: '回复后的冷却时间', hint: '任一回复成功后，普通概率插话至少等待这么久；点名不受此限制。' },
@@ -621,7 +728,7 @@ window.__ModuleLoader__.load({
                     h('button', { type: 'button', className: 'qqbot-chip-remove', disabled: disabledForm, onClick: () => toggleGroup(id), 'aria-label': `移除活跃群 ${groupLabel(id)}`, title: '从草稿中移除' }, '×'),
                   )),
                 ) : h('div', { className: 'qqbot-empty-inline qqbot-empty-warn' }, '尚未选择任何活跃群。可以保存草稿，但启动前至少需要一个活跃群。'),
-                h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '从已保存的活跃列表中移出群并保存，会立即停止处理并永久删除该群的原文和长期摘要；换机器人账号不会清空旧账号记忆，但新账号无法读取。'),
+                h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '从已保存的活跃列表中移出群并保存，会立即停止处理并永久删除该群的原文、长期摘要和好感度；换机器人账号不会清空旧账号记忆，但新账号无法读取。'),
               ),
 
               h(Section, { index: 6, title: '长期记忆', description: '每个机器人账号下的每个群独立保存：近期原文保留窗口为 7 天、目标 200 条；累计到 220 条时批量整理超出的旧原文，过期原文仍独立整理；整理期间或失败时可能暂存更多原文。更早内容由机器人当前选用的模型整理成长期摘要。记忆仅保存在本机，不做额外磁盘加密。' },
@@ -638,7 +745,7 @@ window.__ModuleLoader__.load({
                         ),
                         h('div', { className: 'qqbot-memory-actions' },
                           h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: busy === `detail-${item.groupId}` || busy === 'modal', 'aria-expanded': open && !stale, onClick: () => void toggleSummary(item.groupId) }, busy === `detail-${item.groupId}` ? '读取中…' : stale ? '重新读取摘要' : open ? '收起摘要' : '查看摘要'),
-                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空该群长期记忆？', message: `将永久删除「${groupLabel(item.groupId)}」的 ${item.rawCount} 条近期原文和全部长期摘要，无法恢复。机器人仍可继续在这个群聊天，但会从空白记忆重新开始。`, confirmLabel: '永久清空该群记忆', danger: true, action: 'clearGroup', groupId: item.groupId }) }, '清空该群'),
+                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空该群长期记忆？', message: `将永久删除「${groupLabel(item.groupId)}」的 ${item.rawCount} 条近期原文、全部长期摘要和好感度，无法恢复。机器人仍可继续在这个群聊天，但会从空白记忆重新开始。`, confirmLabel: '永久清空该群记忆', danger: true, action: 'clearGroup', groupId: item.groupId }) }, '清空该群'),
                         ),
                       ),
                       h('div', { className: 'qqbot-memory-stats' },
@@ -658,9 +765,11 @@ window.__ModuleLoader__.load({
                 ),
                 state.memory.length > 0 ? h('div', { className: 'qqbot-memory-footer' },
                   h('span', { className: 'qqbot-hint' }, '清空只影响当前机器人账号；其他账号的隔离记忆不会被读取或修改。'),
-                  h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空当前账号的全部群记忆？', message: `将永久删除机器人 ${draft.botQQ || runtime.config.botQQ} 在所有群里的原文和长期摘要，无法恢复。保存的账号、群列表、人设和运行配置不受影响。`, confirmLabel: '永久清空全部记忆', danger: true, action: 'clearAll' }) }, '清空当前账号全部记忆'),
+                  h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空当前账号的全部群记忆？', message: `将永久删除机器人 ${state.config.botQQ} 在所有群里的原文、长期摘要和好感度，无法恢复。保存的账号、群列表、人设和运行配置不受影响。`, confirmLabel: '永久清空全部记忆', danger: true, action: 'clearAll' }) }, '清空当前账号全部记忆'),
                 ) : null,
               ),
+
+              h(AffectionPanel, { state, draft, patchDraft, disabledForm, notify }),
 
               h('div', { className: 'qqbot-savebar' },
                 h('div', { className: 'qqbot-saveinfo' },
@@ -721,6 +830,19 @@ window.__ModuleLoader__.load({
 .qqbot-runtime-meta b{font-weight:550;color:var(--dsw-alias-label-primary)}
 .qqbot-sep{opacity:.5}
 .qqbot-runtime-actions{flex:0 0 auto}
+
+.qqbot-aff-toggle{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;flex-wrap:wrap}
+.qqbot-aff-toggle input{width:17px;height:17px;accent-color:#cf7890}
+.qqbot-aff-legend{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+.qqbot-aff-legend span{border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:6px 9px;font-size:12px}
+.qqbot-aff-tools{display:grid;gap:8px;margin:14px 0}.qqbot-aff-search{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.qqbot-aff-search input{flex:1;min-width:min(160px,100%)}.qqbot-aff-list{display:grid;gap:8px}
+.qqbot-aff-member{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:11px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base)}
+.qqbot-aff-person{display:flex;flex-direction:column;gap:3px;flex:1;min-width:min(160px,100%);overflow-wrap:anywhere}
+.qqbot-aff-person small,.qqbot-aff-score span{color:var(--dsw-alias-label-secondary);font-size:12px}
+.qqbot-aff-score{flex:0 1 150px;min-width:125px}.qqbot-aff-track{height:6px;background:var(--dsw-alias-border-l1);border-radius:6px;overflow:hidden;margin-top:5px}.qqbot-aff-track div{height:100%;border-radius:6px}
+.qqbot-aff-edit,.qqbot-aff-pager{display:flex;gap:7px;flex-wrap:wrap;align-items:center}.qqbot-aff-edit input{width:78px}.qqbot-aff-pager{justify-content:flex-end}
+
 .qqbot-usage-card{padding:17px 20px;margin-bottom:18px;border-radius:15px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
 .qqbot-usage-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 .qqbot-usage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr));gap:8px}
