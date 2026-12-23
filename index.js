@@ -6,6 +6,7 @@ import { BotRuntime } from './lib/core.js';
 import { DshModelAdapter } from './lib/llm.js';
 import { MemoryStorage } from './lib/storage.js';
 import { validateConfig, validateTokenInput, ValidationError } from './lib/validation.js';
+import { PersonaInputError } from './lib/persona.js';
 
 export const name = 'dsh-deepdeep-bot';
 export const inject = [];
@@ -16,6 +17,13 @@ export const Config = Schema.object({
   activeGroups: Schema.array(Schema.string()).default([]).volatile(),
   botNames: Schema.array(Schema.string()).default([]).volatile(),
   persona: Schema.string().default('').volatile(),
+  personaProfileEnabled: Schema.boolean().default(false).volatile(),
+  personaValues: Schema.string().default('').volatile(),
+  personaStyle: Schema.string().default('').volatile(),
+  personaBehavior: Schema.string().default('').volatile(),
+  personaExamples: Schema.string().default('').volatile(),
+  roleMemoryEnabled: Schema.boolean().default(false).volatile(),
+  roleCanon: Schema.string().default('').volatile(),
   probabilityPercent: Schema.number().default(CONFIG_DEFAULTS.probabilityPercent).volatile(),
   cooldownSeconds: Schema.number().default(CONFIG_DEFAULTS.cooldownSeconds).volatile(),
   hourlyLimit: Schema.number().default(CONFIG_DEFAULTS.hourlyLimit).volatile(),
@@ -66,6 +74,13 @@ function readConfig(config) {
     activeGroups: read('activeGroups'),
     botNames: read('botNames'),
     persona: read('persona'),
+    personaProfileEnabled: read('personaProfileEnabled'),
+    personaValues: read('personaValues'),
+    personaStyle: read('personaStyle'),
+    personaBehavior: read('personaBehavior'),
+    personaExamples: read('personaExamples'),
+    roleMemoryEnabled: read('roleMemoryEnabled'),
+    roleCanon: read('roleCanon'),
     probabilityPercent: read('probabilityPercent'),
     cooldownSeconds: read('cooldownSeconds'),
     hourlyLimit: read('hourlyLimit'),
@@ -84,7 +99,7 @@ function readConfig(config) {
 }
 
 function publicError(error) {
-  if (error instanceof ValidationError) return { code: 'VALIDATION', field: error.field, message: error.message };
+  if (error instanceof ValidationError || error instanceof PersonaInputError) return { code: 'VALIDATION', field: error.field, message: error.message };
   if (error instanceof RpcError) return { code: error.code, message: error.message, ...error.extra };
   return { code: 'ERROR', message: error?.message ? String(error.message).slice(0, 800) : '操作失败，请稍后重试' };
 }
@@ -121,7 +136,7 @@ export function apply(ctx, config) {
     const accountChanged = before.botQQ !== next.botQQ;
     const removed = accountChanged ? [] : before.activeGroups.filter((id) => !next.activeGroups.includes(id));
     if (removed.length > 0 && payload.confirmPurge !== true) {
-      throw new RpcError('CONFIRM_PURGE', `移出 ${removed.length} 个活跃群会立即停止处理并永久删除这些群的原文、摘要、好感度、个人记忆和情绪状态，请确认后保存`, { groups: removed });
+      throw new RpcError('CONFIRM_PURGE', `移出 ${removed.length} 个活跃群会立即停止处理并永久删除这些群的原文、摘要、好感度、个人记忆、角色事件和情绪状态，请确认后保存`, { groups: removed });
     }
     const credentialService = credentials();
     const configEditor = editor();
@@ -148,6 +163,13 @@ export function apply(ctx, config) {
         activeGroups: next.activeGroups,
         botNames: next.botNames,
         persona: next.persona,
+        personaProfileEnabled: next.personaProfileEnabled,
+        personaValues: next.personaValues,
+        personaStyle: next.personaStyle,
+        personaBehavior: next.personaBehavior,
+        personaExamples: next.personaExamples,
+        roleMemoryEnabled: next.roleMemoryEnabled,
+        roleCanon: next.roleCanon,
         probabilityPercent: next.probabilityPercent,
         cooldownSeconds: next.cooldownSeconds,
         hourlyLimit: next.hourlyLimit,
@@ -201,6 +223,10 @@ export function apply(ctx, config) {
         const groups = await runtime.fetchJoinedGroups();
         return { groups, state: runtime.snapshot() };
       }
+      case 'distillPersona':
+        return runtime.personaAdmin.distill(payload);
+      case 'trialPersona':
+        return runtime.personaAdmin.trial(payload);
       case 'memoryDetail': {
         await runtime.refreshModelLabel();
         const detail = runtime.memoryDetail(String(payload.groupId ?? ''));
@@ -217,6 +243,12 @@ export function apply(ctx, config) {
         return runtime.setPersonalMemory(payload);
       case 'clearPersonalMemory':
         return runtime.clearPersonalMemory(payload);
+      case 'roleMemoryDetail':
+        return runtime.roleMemoryDetail(payload);
+      case 'setRoleMemory':
+        return runtime.setRoleMemory(payload);
+      case 'clearRoleMemory':
+        return runtime.clearRoleMemory(payload);
       case 'clearGroupMemory':
         return runtime.clearGroupMemory(String(payload.groupId ?? ''));
       case 'clearAllMemory':

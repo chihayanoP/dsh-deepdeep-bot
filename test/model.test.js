@@ -161,3 +161,20 @@ test('bot runtime uses the pinned model for replies and memory summaries, then a
     await harness.cleanup();
   }
 });
+
+test('explicit streamed output character cap rejects oversized text and abandons stream', async () => {
+  const {ctx,llm}=fakeContext();
+  let closed=false;
+  llm.prepareCall=async(config,signal,controls)=>({
+    config:{...config,...controls({}, {})},async *stream(){
+      try{
+        yield {type:'text-delta',text:'a'.repeat(8000)};
+        yield {type:'text-delta',text:'b'.repeat(3000)};
+        yield {type:'finish',reason:{kind:'stop'}};
+      }finally{closed=true;}
+    },
+  });
+  const adapter=new DshModelAdapter(ctx);
+  await assert.rejects(adapter.generate({system:'a',user:'b',maxOutputChars:10000,maxTokens:2400}),/字符上限/);
+  assert.equal(closed,true);
+});

@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { apply, Config, name as pluginName } from '../index.js';
 import { tempDir } from './helpers.js';
 
-const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, ordinaryAttemptLimit: 0, affectionEnabled: true, personalMemoryEnabled: true, moodEnabled: true, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '', visionEnabled:false, visionModelProvider:'', visionModelId:'' };
+const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, ordinaryAttemptLimit: 0, affectionEnabled: true, personalMemoryEnabled: true, moodEnabled: true, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '', personaProfileEnabled:false, personaValues:'', personaStyle:'', personaBehavior:'', personaExamples:'', visionEnabled:false, visionModelProvider:'', visionModelId:'' };
 
 function harness({ values = initial, editorFail = false, credentialFail = false, llm, defaultModel, seedMemory } = {}) {
   const dir = tempDir();
@@ -304,5 +304,59 @@ test('authenticated config saves visual provider separately and rejects incomple
     const legacySave=await call(h,'save',{config:legacy});
     assert.equal(legacySave.body.ok,true);assert.equal(legacySave.body.data.vision.enabled,true);
     assert.equal(legacySave.body.data.config.personalMemoryEnabled,false);
+  } finally {h.close();}
+});
+
+test('authenticated persona distillation and trial generate drafts without persisting samples, group history, or enablement', async () => {
+  const profile = {personaValues:'重视真诚',personaStyle:'简短活泼',personaBehavior:'被调侃时轻松回应',personaExamples:'虚构：今天玩得很开心呀'};
+  const calls=[];
+  const llm={
+    async listProviders(){return [{id:'fake'}];},
+    async listModels(){return [{id:'text'}];},
+    async resolveModelInfo(){return {id:'text'};},
+    async prepareCall(config, signal, configure){
+      const controls=configure({}, {});
+      return {config:{...config,...controls},async *stream(options){
+        calls.push(options);
+        yield {type:'text-delta',text: options.system.includes('角色风格分析器') ? JSON.stringify(profile) : '试聊回复呀'};
+        yield {type:'finish',reason:{kind:'stop'}};
+      }};
+    },
+  };
+  const h=harness({values:{...initial,modelProvider:'fake',modelId:'text'},llm,seedMemory:{version:1,accounts:{'123456789':{'90001':{summary:'绝不发送给人格整理的旧历史',raw:[]}}}}});
+  try {
+    const baselineDisk=fs.readFileSync(path.join(h.dir,'qq-group-bot-data','memory.json'),'utf8');
+    const payload={persona:'虚构海洋角色',samples:'授权角色素材，独立测试样本'};
+    assert.equal((await call(h,'distillPersona',payload)).body.error.field,'consent');
+    assert.equal(calls.length,0);
+    const distilled=await call(h,'distillPersona',{...payload,consent:true});
+    assert.deepEqual(distilled.body,{ok:true,data:profile});
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].provider,'fake');
+    assert.equal(calls[0].model,'text');
+    assert.match(calls[0].messages[0].content[0].text,/授权角色素材/);
+    assert.doesNotMatch(JSON.stringify(calls),/绝不发送给人格整理的旧历史/);
+    assert.equal(h.edits,0);
+    assert.equal(h.values.persona,'旧人设');
+    assert.equal(h.values.personaProfileEnabled,false);
+    assert.equal(h.values.personaStyle,'');
+    const trial=await call(h,'trialPersona',{persona:payload.persona,...profile,message:'虚构试聊消息',consent:true});
+    assert.deepEqual(trial.body,{ok:true,data:{reply:'试聊回复呀'}});
+    assert.equal(calls.length,2);
+    assert.match(calls[1].system,/简短活泼/);
+    assert.doesNotMatch(JSON.stringify(calls[1]),/授权角色素材|绝不发送给人格整理的旧历史/);
+    assert.equal(h.edits,0);
+    assert.equal(fs.readFileSync(path.join(h.dir,'qq-group-bot-data','memory.json'),'utf8'),baselineDisk);
+    const saved=await call(h,'save',{config:{...initial,modelProvider:'fake',modelId:'text',...profile,personaProfileEnabled:true}});
+    assert.equal(saved.body.ok,true,JSON.stringify(saved.body));
+    assert.equal(h.values.persona,'旧人设');
+    assert.equal(h.values.personaProfileEnabled,true);
+    const read=await call(h,'getState');
+    for(const key of Object.keys(profile)) assert.equal(read.body.data.config[key],profile[key]);
+    assert.equal(JSON.stringify(h.values).includes(payload.samples),false);
+    const rollback=await call(h,'save',{config:{...h.values,personaProfileEnabled:false}});
+    assert.equal(rollback.body.ok,true);
+    assert.equal(rollback.body.data.config.personaStyle,profile.personaStyle);
+    assert.equal(rollback.body.data.config.persona,'旧人设');
   } finally {h.close();}
 });

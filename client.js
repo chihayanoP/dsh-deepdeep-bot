@@ -53,6 +53,13 @@ window.__ModuleLoader__.load({
         activeGroups: Array.isArray(config.activeGroups) ? [...config.activeGroups] : [],
         botNames: Array.isArray(config.botNames) ? [...config.botNames] : [],
         persona: config.persona || '',
+        personaProfileEnabled: config.personaProfileEnabled === true,
+        personaValues: typeof config.personaValues === 'string' ? config.personaValues : '',
+        personaStyle: typeof config.personaStyle === 'string' ? config.personaStyle : '',
+        personaBehavior: typeof config.personaBehavior === 'string' ? config.personaBehavior : '',
+        personaExamples: typeof config.personaExamples === 'string' ? config.personaExamples : '',
+        roleMemoryEnabled: config.roleMemoryEnabled === true,
+        roleCanon: typeof config.roleCanon === 'string' ? config.roleCanon : '',
         probabilityPercent: config.probabilityPercent ?? 5,
         cooldownSeconds: config.cooldownSeconds ?? 60,
         hourlyLimit: config.hourlyLimit ?? 6,
@@ -429,6 +436,160 @@ window.__ModuleLoader__.load({
         available?h('p',{className:'qqbot-hint'},'当前后台：'+(!vision.enabled?'未开启':vision.configured?'已配置专用视觉模型':'未完成视觉模型配置')+(vision.lastStatus?' · '+vision.lastStatus:'')):null);
     }
 
+    const PERSONA_FIELDS = [
+      ['personaValues','性格与价值观','例如：嘴硬心软，重视诚实、自主与群友的边界。'],
+      ['personaStyle','表达风格','例如：短句、偶尔自嘲，不频繁重复口癖。'],
+      ['personaBehavior','场景反应与行为规则','例如：被调侃时会反驳，认真求助时收起玩笑。'],
+      ['personaExamples','代表性对话范例','例如：问起体重 → 什么胖，这叫算力储备。'],
+    ];
+    function PersonaWorkshop({state,draft,patchDraft,disabledForm,notify,hidden}) {
+      const available=typeof state.config.personaProfileEnabled==='boolean';
+      const [samples,setSamples]=useState('');
+      const [consent,setConsent]=useState(false);
+      const [preview,setPreview]=useState(null);
+      const [trial,setTrial]=useState('');
+      const [trialReply,setTrialReply]=useState('');
+      const [busy,setBusy]=useState('');
+      const [error,setError]=useState('');
+      const lock=useRef(false);
+      const live=useRef(true);
+      useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
+      const locked=disabledForm||Boolean(busy)||!available;
+      const profile=Object.fromEntries(PERSONA_FIELDS.map(([key])=>[key,draft[key]||'']));
+      const hasProfile=Object.values(profile).some(value=>value.trim());
+      async function run(action) {
+        if(locked||lock.current||!consent||!String(draft.persona||'').trim())return;
+        if(action==='distillPersona'&&!samples.trim()||action==='trialPersona'&&(!trial.trim()||!hasProfile))return;
+        lock.current=true;setBusy(action);setError('');setConsent(false);
+        if(action==='distillPersona')setPreview(null);else setTrialReply('');
+        try {
+          const result=await rpc(action,action==='distillPersona'
+            ? {persona:draft.persona,samples,consent:true}
+            : {persona:draft.persona,...profile,message:trial,consent:true});
+          if(!live.current)return;
+          if(action==='distillPersona') {
+            if(!PERSONA_FIELDS.every(([key])=>typeof result?.[key]==='string'))throw new Error('后台未返回完整人格草稿');
+            setPreview(Object.fromEntries(PERSONA_FIELDS.map(([key])=>[key,result[key]])));setSamples('');
+          } else {
+            if(typeof result?.reply!=='string')throw new Error('后台未返回试聊结果');
+            setTrialReply(result.reply);
+          }
+        } catch(err){if(live.current)setError(err.message);}
+        finally{lock.current=false;if(live.current)setBusy('');}
+      }
+      return h(Section,{index:11,title:'人格工作台',description:'原全局人设保持最高角色设定优先级。新增四个补充维度，可手动编辑、蒸馏预览、试聊，再保存启用。关闭后回到原人设。',hidden},
+        FeatureToggle({id:'qqbot-persona-profile-enabled',label:'启用结构化人格（默认关闭）',available,checked:draft.personaProfileEnabled===true,saved:state.config.personaProfileEnabled,disabled:locked,onChange:value=>patchDraft({personaProfileEnabled:value})}),
+        !available?BackendNotice():null,
+        h('div',{className:'qqbot-grid qqbot-grid-2'},...PERSONA_FIELDS.map(([key,label,hint])=>h(Field,{key,id:'qqbot-'+key,label,hint},
+          h('textarea',{id:'qqbot-'+key,className:'qqbot-input qqbot-textarea',rows:4,maxLength:500,disabled:locked,value:profile[key],onChange:ev=>patchDraft({[key]:ev.target.value})}),
+          h('small',{className:'qqbot-hint'},String(profile[key].length)+' / 500')))),
+        h('div',{className:'qqbot-note',role:'note'},'手动填写不调用模型。蒸馏与试聊每次由你明确触发，调用当前已保存的文字模型一次，可能消耗额度（蒸馏和试聊共用每小时最多 8 次尝试，一次只运行一个）。样本只保留在页面草稿，不保存到插件记忆；所选模型提供方可能保留请求。只允许虚构角色或已获授权的样本，请先脱敏，不要贴他人私聊、密码、手机号等。'),
+        h(Field,{id:'qqbot-distill-samples',label:'蒸馏样本（授权角色台词或设定）',hint:'不会自动读取群聊、上传原始聊天记录或修改人设。'},
+          h('textarea',{id:'qqbot-distill-samples',className:'qqbot-input qqbot-textarea',rows:6,value:samples,maxLength:6000,disabled:locked,onChange:ev=>setSamples(ev.target.value),placeholder:'粘贴授权的角色台词、场景与行为描述…'}),
+          h('small',{className:'qqbot-hint'},samples.length+' / 6000')),
+        h('label',{className:'qqbot-check'},h('input',{id:'qqbot-persona-consent',type:'checkbox',checked:consent,disabled:locked,onChange:ev=>setConsent(ev.target.checked)}),'我确认素材已获授权且已脱敏，同意本次内容交给已保存的模型'),
+        h('div',{className:'qqbot-persona-guide-actions'},h('button',{className:'qqbot-btn qqbot-btn-primary',type:'button',disabled:locked||!consent||!samples.trim()||!String(draft.persona||'').trim(),onClick:()=>void run('distillPersona')},busy==='distillPersona'?'正在提炼…':'生成蒸馏草稿')),
+        preview?h('div',{className:'qqbot-summary-box'},
+          h('strong',null,'待审核草稿（未应用、未启用）'),
+          PERSONA_FIELDS.map(([key,label])=>h(Field,{key,id:'qqbot-review-'+key,label},h('textarea',{id:'qqbot-review-'+key,className:'qqbot-input qqbot-textarea',rows:3,maxLength:500,value:preview[key],disabled:locked,onChange:ev=>setPreview({...preview,[key]:ev.target.value})}))),
+          h('div',{className:'qqbot-persona-guide-actions'},
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked,onClick:()=>{patchDraft(preview);setPreview(null);notify('success','已应用到配置草稿，尚未保存或开启');}},'应用到配置草稿'),
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked,onClick:()=>setPreview(null)},'丢弃预览'))):null,
+        h(Field,{id:'qqbot-persona-trial',label:'沙盒试聊',hint:'测试当前编辑的基础人设与四个补充维度，即使未开启也可测试。不会向 QQ 发送消息，不读取群记忆，不改变情绪好感。至少填写一个补充维度，每次试聊需要重新勾选同意。'},
+          h('input',{id:'qqbot-persona-trial',className:'qqbot-input',maxLength:300,value:trial,disabled:locked,onChange:ev=>setTrial(ev.target.value),placeholder:'例如：你又胖了！'}),
+          h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked||!consent||!trial.trim()||!hasProfile||!String(draft.persona||'').trim(),onClick:()=>void run('trialPersona')},busy==='trialPersona'?'正在试聊…':'生成试聊回复')),
+        trialReply?h('div',{className:'qqbot-summary-box','aria-live':'polite'},h('strong',null,'模拟回复（未发送）'),h('div',{className:'qqbot-summary-text'},trialReply)):null,
+        error?h('div',{className:'qqbot-save-error',role:'alert'},error):null);
+    }
+
+    function RoleMemoryPanel({state,draft,patchDraft,disabledForm,notify,hidden}) {
+      const available=typeof state.config.roleMemoryEnabled==='boolean';
+      const groups=Array.isArray(state.config.activeGroups)?state.config.activeGroups:[];
+      const account=state.config.botQQ;
+      const [selected,setSelected]=useState('');
+      const [search,setSearch]=useState('');
+      const [query,setQuery]=useState('');
+      const [detail,setDetail]=useState(null);
+      const [refresh,setRefresh]=useState(0);
+      const [edit,setEdit]=useState(null);
+      const [confirm,setConfirm]=useState(null);
+      const [loading,setLoading]=useState(false);
+      const [saving,setSaving]=useState(false);
+      const [error,setError]=useState('');
+      const lock=useRef(false);
+      const groupId=groups.includes(selected)?selected:groups[0]||'';
+      const current=detail?.account===account&&detail?.groupId===groupId&&detail?.query===query?detail:null;
+      const groupStats=state.roleMemory?.groups?.find(item=>item.groupId===groupId);
+      const scopeRef=useRef('');
+      scopeRef.current=account+'|'+groupId+'|'+query+'|'+hidden;
+      const reload=()=>{setDetail(null);setEdit(null);setConfirm(null);setRefresh(n=>n+1);};
+      useEffect(()=>{
+        let canceled=false;setDetail(null);setEdit(null);setConfirm(null);setError('');
+        if(!available||hidden||!account||!groupId){setLoading(false);return undefined;}
+        setLoading(true);
+        rpc('roleMemoryDetail',{account,groupId,query}).then(result=>{
+          if(canceled)return;
+          if(result?.account!==account||result?.groupId!==groupId||!Array.isArray(result.entries))throw new Error('角色记忆范围不匹配，请刷新');
+          setDetail({...result,query});setLoading(false);
+        }).catch(err=>{if(!canceled){setError(err.message);setLoading(false);}});
+        return()=>{canceled=true;};
+      },[available,hidden,account,groupId,query,refresh]);
+      const locked=disabledForm||loading||saving||!available;
+      async function mutate(remove=false) {
+        if(locked||lock.current||!current)return;
+        const item=remove?confirm:edit;
+        if(!item||item.revision!==current.revision)return;
+        const scope={account,groupId,revision:current.revision};
+        if(item.id)scope.id=item.id;
+        if(!remove){if(!item.text.trim())return;scope.text=item.text.trim();}
+        const marker=scopeRef.current;
+        lock.current=true;setSaving(true);setError('');
+        try{
+          await rpc(remove?'clearRoleMemory':'setRoleMemory',scope);
+          if(marker===scopeRef.current){reload();notify('success',remove?'角色事件记忆已删除':'角色事件记忆已保存');}
+        }catch(err){if(marker===scopeRef.current){setError(err.message);notify('error',err.message);}}
+        finally{lock.current=false;setSaving(false);}
+      }
+      return h(Section,{index:12,hidden,title:'角色专属记忆',description:'虚构角色背景与真实群内互动分开；真实事件按机器人账号及活跃群独立保存，关闭停止自动记录与使用。'},
+        FeatureToggle({id:'qqbot-role-memory-enabled',label:'启用角色专属记忆（默认关闭）',available,checked:draft.roleMemoryEnabled===true,saved:state.config.roleMemoryEnabled,disabled:disabledForm,onChange:value=>patchDraft({roleMemoryEnabled:value})}),
+        !available?BackendNotice():null,
+        h(Field,{id:'qqbot-role-canon',label:'虚构角色背景（全局）',hint:'角色世界观、虚构兴趣与经历。不是实际发生的群聊事件，不要写真人隐私。开关和背景需点击保存配置才生效。'},
+          h('textarea',{id:'qqbot-role-canon',className:'qqbot-input qqbot-textarea',rows:5,value:draft.roleCanon||'',maxLength:1600,disabled:disabledForm||!available,onChange:ev=>patchDraft({roleCanon:ev.target.value})}),
+          h('small',{className:'qqbot-hint'},(draft.roleCanon||'').length+' / 1600')),
+        h('div',{className:'qqbot-note',role:'note'},'自动候选只根据既有摘要和同一批公开互动提取有限的公共游戏、兴趣话题，不增加模型调用，必须经过管理员确认后才能影响回复。可自行录入真实事件。设置会影响当前账号下的全部活跃群；启用后下次整理时也可能从现有近期原文提取候选，只应在群成员知情的情况下开启；相关已确认记录可能交给当前文字模型。请勿录入真人姓名、QQ号、联系方式、秘密、私人资料或未经确认的人物关系。'),
+        !available?null:!groups.length?h('div',{className:'qqbot-empty-inline'},'请先保存至少一个活跃群。'):h('div',{className:'qqbot-aff-tools'},
+          h('label',{className:'qqbot-label',htmlFor:'qqbot-role-group'},'真实事件所属群（当前已保存群）'),
+          h('select',{id:'qqbot-role-group',className:'qqbot-input',value:groupId,disabled:saving||disabledForm,onChange:ev=>{setSelected(ev.target.value);setSearch('');setQuery('');reload();}},groups.map(id=>h('option',{key:id,value:id},(state.groups?.find(g=>g.groupId===id)?.groupName||'群 '+id)+' · '+id))),
+          h('form',{className:'qqbot-aff-search',onSubmit:ev=>{ev.preventDefault();setQuery(search.trim());reload();}},
+            h('input',{className:'qqbot-input','aria-label':'搜索角色事件',maxLength:80,placeholder:'搜索事件文字',value:search,disabled:locked,onChange:ev=>setSearch(ev.target.value)}),
+            h('button',{type:'submit',className:'qqbot-btn qqbot-btn-small',disabled:locked},'搜索'),
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked,onClick:reload},'刷新')),
+          groupStats?h('div',{className:'qqbot-mood-grid'},
+            h('div',{className:'qqbot-mood-card'},h('small',{className:'qqbot-hint'},'已确认事件'),h('strong',{className:'qqbot-mood-value'},String(groupStats.confirmed))),
+            h('div',{className:'qqbot-mood-card'},h('small',{className:'qqbot-hint'},'待审核候选'),h('strong',{className:'qqbot-mood-value'},String(groupStats.pending)))):null),
+        error?h('div',{className:'qqbot-save-error',role:'alert'},error):null,
+        loading?h('div',{className:'qqbot-empty-inline',role:'status'},'正在读取角色事件…'):null,
+        current&&!loading?h('div',{className:'qqbot-person-list'},
+          h('div',{className:'qqbot-persona-guide-actions'},
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked,onClick:()=>{setConfirm(null);setEdit({revision:current.revision,text:''});}},'添加真实事件'),
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost',disabled:locked,onClick:()=>{setEdit(null);setConfirm({revision:current.revision});}},'清空本群角色事件')),
+          h('small',{className:'qqbot-hint'},'显示 '+current.entries.length+' 条 · 共 '+(current.total??current.entries.length)+' / '+(current.limit??80)+' 条'),
+          current.entries.length===0?h('div',{className:'qqbot-empty-inline'},query?'没有匹配的事件。':'暂无真实事件记忆。'):null,
+          current.entries.map(entry=>h('article',{key:entry.id,className:'qqbot-person-card'},
+            h('div',{className:'qqbot-person-entry-body'},h('p',null,entry.text),h('small',{className:'qqbot-hint'},(entry.source==='manual'?'管理员确认 / 录入':'待确认候选（不进入回复）')+' · '+formatTime(entry.updatedAt))),
+            h('div',{className:'qqbot-person-actions'},
+              h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked,onClick:()=>{setConfirm(null);setEdit({id:entry.id,revision:current.revision,text:entry.text});}},entry.source==='summary'?'审核候选':'编辑事件'),
+              h('button',{type:'button',className:'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost',disabled:locked,onClick:()=>{setEdit(null);setConfirm({id:entry.id,revision:current.revision});}},'删除事件')))),
+          edit&&edit.revision===current.revision?h('div',{className:'qqbot-person-editor'},
+            h('label',{htmlFor:'qqbot-role-event',className:'qqbot-label'},edit.id?'编辑 / 确认真实事件':'添加真实事件'),
+            h('textarea',{id:'qqbot-role-event',className:'qqbot-input qqbot-textarea',rows:3,maxLength:240,value:edit.text,disabled:locked,onChange:ev=>setEdit({...edit,text:ev.target.value})}),
+            h('div',{className:'qqbot-person-actions'},h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked||!edit.text.trim(),onClick:()=>void mutate(false)},'确认并保存事件'),h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked,onClick:()=>setEdit(null)},'取消'))):null,
+          confirm&&confirm.revision===current.revision?h('div',{className:'qqbot-confirm-inline',role:'alert'},h('span',null,confirm.id?'永久删除该角色事件？':'永久清空本群所有角色事件？包括当前搜索未显示的事件。基础人设和虚构背景不受影响。'),
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-danger qqbot-btn-small',disabled:locked,onClick:()=>void mutate(true)},'确认删除'),
+            h('button',{type:'button',className:'qqbot-btn qqbot-btn-small',disabled:locked,onClick:()=>setConfirm(null)},'取消')):null):null,
+        h('small',{className:'qqbot-hint'},'清空角色事件不影响基础人设、好感、个人记忆或旧群聊摘要；移出活跃群或清空整个群记忆会一并移除本群角色事件。'));
+    }
+
     function Panel() {
       const [state, setState] = useState(null);
       const [draft, setDraft] = useState(null);
@@ -524,6 +685,12 @@ window.__ModuleLoader__.load({
         if (!state.affection) delete payload.config.affectionEnabled;
         if (!state.relationships) { delete payload.config.personalMemoryEnabled; delete payload.config.moodEnabled; }
         if (!state.vision) { delete payload.config.visionEnabled; delete payload.config.visionModelProvider; delete payload.config.visionModelId; }
+        if (typeof state.config.personaProfileEnabled !== 'boolean') {
+          for (const key of ['personaProfileEnabled','personaValues','personaStyle','personaBehavior','personaExamples']) delete payload.config[key];
+        }
+        if (typeof state.config.roleMemoryEnabled !== 'boolean') {
+          delete payload.config.roleMemoryEnabled; delete payload.config.roleCanon;
+        }
         if (tokenInput.trim()) payload.accessToken = tokenInput.trim();
         try {
           const next = await rpc('save', payload);
@@ -646,7 +813,7 @@ window.__ModuleLoader__.load({
           setExpanded((prev) => { const after = { ...prev }; delete after[groupId]; return after; });
           setRelationshipEpoch(n=>n+1);
           setModal(null);
-          notify('success', '已永久清空该群原文、长期摘要、好感度、个人记忆和情绪状态');
+          notify('success', '已永久清空该群原文、长期摘要、好感度、个人记忆、情绪状态与本群角色事件记忆');
         } catch (error) { notify('error', `清空失败：${error.message}`); setModal(null); }
         finally { setBusy(''); }
       }
@@ -764,7 +931,7 @@ window.__ModuleLoader__.load({
             ),
 
             h('nav', { className: 'qqbot-nav', 'aria-label': '插件管理分区' },
-              ...[['overview','运行概览','状态与用量'],['setup','接入设置','账号、模型、活跃群'],['persona','人设与发言','名字、频率、续聊'],['relationships','群友关系','好感、情绪、个人记忆'],['memory','记忆与图片','长期摘要、引用识图']].map(([id,label,sub]) =>
+              ...[['overview','运行概览','状态与用量'],['setup','接入设置','账号、模型、活跃群'],['persona','人设与发言','基础人设、人格蒸馏'],['relationships','群友关系','好感、情绪、个人记忆'],['memory','记忆与图片','角色记忆、长期摘要、识图']].map(([id,label,sub]) =>
                 h('button', { key:id, type:'button', className: `qqbot-nav-item${activeTab===id?' is-current':''}`, 'aria-current':activeTab===id?'page':undefined, onClick:()=>selectTab(id) }, h('strong',null,label),h('small',null,sub))),
             ),
             activeTab === 'overview' ? h('section',{className:'qqbot-overview', 'aria-label':'已保存功能概览'},
@@ -773,6 +940,8 @@ window.__ModuleLoader__.load({
                 ['群友关系','好感系统',typeof state.affection?.enabled==='boolean' ? state.affection.enabled?'已开启':'已关闭':'后台待更新','relationships'],
                 ['群友关系','个人记忆',typeof state.relationships?.personalMemoryEnabled==='boolean' ? state.relationships.personalMemoryEnabled?'已开启':'已关闭':'后台待更新','relationships'],
                 ['群友关系','情绪与精力',typeof state.relationships?.moodEnabled==='boolean' ? state.relationships.moodEnabled?'已开启':'已关闭':'后台待更新','relationships'],
+                ['人设与发言','蒸馏人格',typeof saved.personaProfileEnabled==='boolean' ? saved.personaProfileEnabled?'已开启':'已关闭':'后台待更新','persona'],
+                ['记忆与图片','角色记忆',typeof saved.roleMemoryEnabled==='boolean' ? saved.roleMemoryEnabled?'已开启':'已关闭':'后台待更新','memory'],
                 ['记忆与图片','图片理解',typeof state.vision?.enabled==='boolean' ? state.vision.enabled?'已开启':'已关闭':'后台待更新','memory'],
               ].map(([section,title,value,tab])=>h('button',{type:'button',className:'qqbot-overview-card',key:title,onClick:()=>selectTab(tab)},h('small',null,section),h('strong',null,title),h('span',null,value))),
             ) : null,
@@ -881,6 +1050,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
 
+              h(PersonaWorkshop, { key:'persona-'+saved.botQQ+'-'+relationshipEpoch, state, draft, patchDraft, disabledForm, notify, hidden:activeTab!=='persona' }),
               h(Section, { index: 4, hidden: activeTab !== 'persona', title: '发言规则', description: '真 @ 或被叫到名字时通常立即回应，被叫出来后还能和对方续聊一小会；启用好感系统时低好感可能跳过普通点名或续聊；普通消息按概率克制地插话，抽中后模型觉得没话可接时也可以选择不发言。' },
                 h('div', { className: 'qqbot-grid qqbot-grid-3' },
                   h(Field, { id: 'qqbot-prob', label: '普通消息接话概率', hint: '每条符合资格的普通消息独立抽取；好感度可调整此概率，抽中后模型仍会判断是否适合接话。填 0 可完全关闭普通插话。' },
@@ -938,9 +1108,10 @@ window.__ModuleLoader__.load({
                     h('button', { type: 'button', className: 'qqbot-chip-remove', disabled: disabledForm, onClick: () => toggleGroup(id), 'aria-label': `移除活跃群 ${groupLabel(id)}`, title: '从草稿中移除' }, '×'),
                   )),
                 ) : h('div', { className: 'qqbot-empty-inline qqbot-empty-warn' }, '尚未选择任何活跃群。可以保存草稿，但启动前至少需要一个活跃群。'),
-                h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '从已保存的活跃列表中移出群并保存，会立即停止处理并永久删除该群的原文、长期摘要、好感度、个人记忆和情绪状态；换机器人账号不会清空旧账号记忆，但新账号无法读取。'),
+                h('div', { className: 'qqbot-hint qqbot-danger-hint' }, '从已保存的活跃列表中移出群并保存，会立即停止处理并永久删除该群的原文、长期摘要、好感度、个人记忆、情绪状态与本群角色事件记忆；换机器人账号不会清空旧账号记忆，但新账号无法读取。'),
               ),
 
+              h(RoleMemoryPanel, { key:'role-'+saved.botQQ+'-'+relationshipEpoch, state, draft, patchDraft, disabledForm, notify, hidden:activeTab!=='memory' }),
               h(Section, { index: 6, hidden: activeTab !== 'memory', title: '长期记忆', description: '每个机器人账号下的每个群独立保存：近期原文保留窗口为 7 天、目标 200 条；累计到 220 条时批量整理超出的旧原文，过期原文仍独立整理；整理期间或失败时可能暂存更多原文。更早内容由机器人当前选用的模型整理成长期摘要。记忆仅保存在本机，不做额外磁盘加密。' },
                 state.memory.length === 0 ? h('div', { className: 'qqbot-empty-inline' }, '当前机器人账号还没有群聊记忆。启动后只会在活跃群里积累，停机期间的消息不会补记。') : h('div', { className: 'qqbot-memory-list' },
                   state.memory.map((item) => {
@@ -955,7 +1126,7 @@ window.__ModuleLoader__.load({
                         ),
                         h('div', { className: 'qqbot-memory-actions' },
                           h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small', disabled: busy === `detail-${item.groupId}` || busy === 'modal', 'aria-expanded': open && !stale, onClick: () => void toggleSummary(item.groupId) }, busy === `detail-${item.groupId}` ? '读取中…' : stale ? '重新读取摘要' : open ? '收起摘要' : '查看摘要'),
-                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空该群长期记忆？', message: `将永久删除「${groupLabel(item.groupId)}」的 ${item.rawCount} 条近期原文、全部长期摘要、好感度、个人记忆和情绪状态，无法恢复。机器人仍可继续在这个群聊天，但会从空白记忆重新开始。`, confirmLabel: '永久清空该群记忆', danger: true, action: 'clearGroup', groupId: item.groupId }) }, '清空该群'),
+                          h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-small qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空该群长期记忆？', message: `将永久删除「${groupLabel(item.groupId)}」的 ${item.rawCount} 条近期原文、全部长期摘要、好感度、个人记忆、情绪状态与本群角色事件记忆，无法恢复。机器人仍可继续在这个群聊天，但会从空白记忆重新开始。`, confirmLabel: '永久清空该群记忆', danger: true, action: 'clearGroup', groupId: item.groupId }) }, '清空该群'),
                         ),
                       ),
                       h('div', { className: 'qqbot-memory-stats' },
@@ -975,7 +1146,7 @@ window.__ModuleLoader__.load({
                 ),
                 state.memory.length > 0 ? h('div', { className: 'qqbot-memory-footer' },
                   h('span', { className: 'qqbot-hint' }, '清空只影响当前机器人账号；其他账号的隔离记忆不会被读取或修改。'),
-                  h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空当前账号的全部群记忆？', message: `将永久删除机器人 ${state.config.botQQ} 在所有群里的原文、长期摘要、好感度、个人记忆和情绪状态，无法恢复。保存的账号、群列表、人设和运行配置不受影响。`, confirmLabel: '永久清空全部记忆', danger: true, action: 'clearAll' }) }, '清空当前账号全部记忆'),
+                  h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-danger-ghost', disabled: busy === 'modal', onClick: () => setModal({ title: '清空当前账号的全部群记忆？', message: `将永久删除机器人 ${state.config.botQQ} 在所有群里的原文、长期摘要、好感度、个人记忆、情绪状态与角色事件记忆，无法恢复。保存的账号、群列表、人设和运行配置不受影响。`, confirmLabel: '永久清空全部记忆', danger: true, action: 'clearAll' }) }, '清空当前账号全部记忆'),
                 ) : null,
               ),
 
@@ -990,7 +1161,7 @@ window.__ModuleLoader__.load({
                   saveError ? h('div', { id: 'qqbot-save-error', className: 'qqbot-save-error', role: 'alert' }, `保存失败：${saveError.message}`) : null,
                 ),
                 h('div', { className: 'qqbot-save-actions' },
-                  dirty ? h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-ghost', disabled: disabledForm, onClick: () => { setDraft(fromConfig(state.config)); setTokenInput(''); setClearToken(false); setSaveError(null); dirtyRef.current = false; setDirty(false); } }, '放弃修改') : null,
+                  dirty ? h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-ghost', disabled: disabledForm, onClick: () => { setDraft(fromConfig(state.config)); setRelationshipEpoch(n=>n+1); setTokenInput(''); setClearToken(false); setSaveError(null); dirtyRef.current = false; setDirty(false); } }, '放弃修改') : null,
                   h('button', { type: 'button', className: 'qqbot-btn qqbot-btn-primary qqbot-btn-save', disabled: disabledForm || !dirty, onClick: () => void handleSave(false) }, busy === 'save' ? '正在保存并确认写入…' : '保存配置'),
                 ),
               ),
@@ -1104,6 +1275,7 @@ window.__ModuleLoader__.load({
 .qqbot-section-body{display:flex;flex-direction:column;gap:16px}
 .qqbot-grid{display:grid;gap:16px}
 .qqbot-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.qqbot-grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .qqbot-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .qqbot-field-wide{grid-column:1 / -1}
 .qqbot-label{display:block;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
@@ -1223,7 +1395,7 @@ window.__ModuleLoader__.load({
 .qqbot-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:19px}
 @keyframes qqbot-toast-in{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
 @keyframes qqbot-modal-in{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
-@media (max-width:820px){.qqbot-nav{grid-template-columns:repeat(3,minmax(0,1fr))}.qqbot-nav-item small{display:none}.qqbot-shell{padding:22px 18px 84px}.qqbot-grid-3{grid-template-columns:1fr}.qqbot-names{grid-template-columns:1fr}.qqbot-runtime-card{align-items:flex-start;flex-direction:column}.qqbot-runtime-actions{width:100%}.qqbot-runtime-actions .qqbot-btn{width:100%}.qqbot-savebar{align-items:stretch;flex-direction:column;gap:10px}.qqbot-save-actions{justify-content:flex-end}.qqbot-title{font-size:21px}.qqbot-memory-head{flex-direction:column}.qqbot-memory-actions{justify-content:flex-start}}
+@media (max-width:820px){.qqbot-nav{grid-template-columns:repeat(3,minmax(0,1fr))}.qqbot-nav-item small{display:none}.qqbot-shell{padding:22px 18px 84px}.qqbot-grid-3,.qqbot-grid-2{grid-template-columns:1fr}.qqbot-names{grid-template-columns:1fr}.qqbot-runtime-card{align-items:flex-start;flex-direction:column}.qqbot-runtime-actions{width:100%}.qqbot-runtime-actions .qqbot-btn{width:100%}.qqbot-savebar{align-items:stretch;flex-direction:column;gap:10px}.qqbot-save-actions{justify-content:flex-end}.qqbot-title{font-size:21px}.qqbot-memory-head{flex-direction:column}.qqbot-memory-actions{justify-content:flex-start}}
 @media (max-width:560px){.qqbot-nav{grid-template-columns:repeat(2,minmax(0,1fr))}.qqbot-nav-item{padding:7px 9px}.qqbot-person-editor{grid-template-columns:1fr}.qqbot-overview{grid-template-columns:repeat(2,minmax(0,1fr))}.qqbot-header{flex-direction:column;gap:10px}.qqbot-status{margin-top:0}.qqbot-card{padding:18px 16px 19px}.qqbot-group-tools{align-items:stretch;flex-direction:column}.qqbot-manual-group{max-width:none;flex-basis:auto;width:100%}.qqbot-toast{top:10px;max-width:calc(100vw - 24px)}.qqbot-logo{width:46px;height:46px;flex-basis:46px;border-radius:14px}}
 @media (prefers-reduced-motion:reduce){.qqbot-toast,.qqbot-modal{animation:none}.qqbot-input,.qqbot-btn{transition:none}}
 `;
