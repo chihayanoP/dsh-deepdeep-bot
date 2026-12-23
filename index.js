@@ -21,10 +21,15 @@ export const Config = Schema.object({
   hourlyLimit: Schema.number().default(CONFIG_DEFAULTS.hourlyLimit).volatile(),
   ordinaryAttemptLimit: Schema.number().default(CONFIG_DEFAULTS.ordinaryAttemptLimit).volatile(),
   affectionEnabled: Schema.boolean().default(CONFIG_DEFAULTS.affectionEnabled).volatile(),
+  personalMemoryEnabled: Schema.boolean().default(CONFIG_DEFAULTS.personalMemoryEnabled).volatile(),
+  moodEnabled: Schema.boolean().default(CONFIG_DEFAULTS.moodEnabled).volatile(),
   chatWindowSeconds: Schema.number().default(CONFIG_DEFAULTS.chatWindowSeconds).volatile(),
   chatMaxReplies: Schema.number().default(CONFIG_DEFAULTS.chatMaxReplies).volatile(),
   modelProvider: Schema.string().default(CONFIG_DEFAULTS.modelProvider).volatile(),
   modelId: Schema.string().default(CONFIG_DEFAULTS.modelId).volatile(),
+  visionEnabled: Schema.boolean().default(false).volatile(),
+  visionModelProvider: Schema.string().default('').volatile(),
+  visionModelId: Schema.string().default('').volatile(),
 });
 
 const ROUTE = '/__dsh_deepdeep_bot/rpc';
@@ -66,10 +71,15 @@ function readConfig(config) {
     hourlyLimit: read('hourlyLimit'),
     ordinaryAttemptLimit: read('ordinaryAttemptLimit'),
     affectionEnabled: read('affectionEnabled'),
+    personalMemoryEnabled: read('personalMemoryEnabled'),
+    moodEnabled: read('moodEnabled'),
     chatWindowSeconds: read('chatWindowSeconds'),
     chatMaxReplies: read('chatMaxReplies'),
     modelProvider: read('modelProvider'),
     modelId: read('modelId'),
+    visionEnabled: read('visionEnabled'),
+    visionModelProvider: read('visionModelProvider'),
+    visionModelId: read('visionModelId'),
   });
 }
 
@@ -111,7 +121,7 @@ export function apply(ctx, config) {
     const accountChanged = before.botQQ !== next.botQQ;
     const removed = accountChanged ? [] : before.activeGroups.filter((id) => !next.activeGroups.includes(id));
     if (removed.length > 0 && payload.confirmPurge !== true) {
-      throw new RpcError('CONFIRM_PURGE', `移出 ${removed.length} 个活跃群会立即停止处理并永久删除这些群的原文、摘要和好感度，请确认后保存`, { groups: removed });
+      throw new RpcError('CONFIRM_PURGE', `移出 ${removed.length} 个活跃群会立即停止处理并永久删除这些群的原文、摘要、好感度、个人记忆和情绪状态，请确认后保存`, { groups: removed });
     }
     const credentialService = credentials();
     const configEditor = editor();
@@ -143,10 +153,15 @@ export function apply(ctx, config) {
         hourlyLimit: next.hourlyLimit,
         ordinaryAttemptLimit: next.ordinaryAttemptLimit,
         affectionEnabled: next.affectionEnabled,
+        personalMemoryEnabled: next.personalMemoryEnabled,
+        moodEnabled: next.moodEnabled,
         chatWindowSeconds: next.chatWindowSeconds,
         chatMaxReplies: next.chatMaxReplies,
         modelProvider: next.modelProvider,
         modelId: next.modelId,
+        visionEnabled: next.visionEnabled,
+        visionModelProvider: next.visionModelProvider,
+        visionModelId: next.visionModelId,
       }));
     } catch (error) {
       let rollbackNote = '';
@@ -196,6 +211,12 @@ export function apply(ctx, config) {
         return runtime.affectionDetail(payload);
       case 'setAffection':
         return runtime.setAffection(payload);
+      case 'personalMemoryDetail':
+        return runtime.personalMemoryDetail(payload);
+      case 'setPersonalMemory':
+        return runtime.setPersonalMemory(payload);
+      case 'clearPersonalMemory':
+        return runtime.clearPersonalMemory(payload);
       case 'clearGroupMemory':
         return runtime.clearGroupMemory(String(payload.groupId ?? ''));
       case 'clearAllMemory':

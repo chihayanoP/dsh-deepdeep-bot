@@ -74,7 +74,7 @@ test('summary failure keeps pending raw beyond soft limit, reports warning/error
     assert.match(memory.warning.message, /模拟摘要模型失败/);
     // Normal reply still works while memory compaction is failing.
     h.event({ text: '小深，还在吗', messageId: 204 });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.runtime.lastError.kind, 'memory');
     // Tight loop is avoided: immediate tick before retry time does not call the model again.
     const attempts = h.model.summaryCalls().length;

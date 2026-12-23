@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { apply, Config, name as pluginName } from '../index.js';
 import { tempDir } from './helpers.js';
 
-const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, ordinaryAttemptLimit: 0, affectionEnabled: true, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '' };
+const initial = { botQQ: '123456789', gatewayUrl: 'ws://127.0.0.1:3001', activeGroups: ['90001'], botNames: ['小深'], persona: '旧人设', probabilityPercent: 5, cooldownSeconds: 60, hourlyLimit: 6, ordinaryAttemptLimit: 0, affectionEnabled: true, personalMemoryEnabled: true, moodEnabled: true, chatWindowSeconds: 180, chatMaxReplies: 10, modelProvider: '', modelId: '', visionEnabled:false, visionModelProvider:'', visionModelId:'' };
 
 function harness({ values = initial, editorFail = false, credentialFail = false, llm, defaultModel, seedMemory } = {}) {
   const dir = tempDir();
@@ -251,4 +251,58 @@ test('authenticated affection RPC lists only selected account/group, validates s
     assert.equal(disk.accounts['123456789']['90001'].members['20002'].score,88);
     assert.equal(disk.accounts['99999']['90001'].raw[0].senderId,'20003');
   } finally { h.close(); }
+});
+
+
+test('authenticated personal memory RPC and mood configuration are scoped, persisted and independent', async () => {
+  const h = harness({ seedMemory: { version:1, accounts:{'123456789':{'90001':{summary:'旧摘要里的爱好不自动恢复',raw:[{id:'x',at:100,senderId:'20002',senderName:'群友',text:'我喜欢原神',self:false}]}}}}});
+  try {
+    const scope = { account:'123456789', groupId:'90001' };
+    const listed = await call(h,'personalMemoryDetail',scope);
+    assert.equal(listed.body.ok,true);
+    const member=listed.body.data.members[0];
+    assert.equal(member.id,'20002');
+    assert.equal(member.entries.length,0);
+    const body={...scope,memberId:member.id,memberKey:member.key,version:member.version,kind:'interest',value:'绘画'};
+    const updated=await call(h,'setPersonalMemory',body);
+    assert.equal(updated.body.ok,true);assert.equal(updated.body.data.entries[0].value,'绘画');
+    assert.equal((await call(h,'setPersonalMemory',body)).body.error.code,'VALIDATION');
+    assert.equal((await call(h,'personalMemoryDetail',{...scope,account:'99999'})).body.error.code,'VALIDATION');
+    const changed=await call(h,'save',{config:{...initial,personalMemoryEnabled:false,moodEnabled:false}});
+    assert.equal(changed.body.ok,true);
+    assert.equal(h.values.personalMemoryEnabled,false);
+    assert.equal(h.values.moodEnabled,false);
+    assert.equal(changed.body.data.relationships.personalMemoryEnabled,false);
+    assert.equal(changed.body.data.relationships.moodEnabled,false);
+    assert.equal(changed.body.data.affection.enabled,true);
+    assert.equal((await call(h,'personalMemoryDetail',scope)).body.data.members[0].entries[0].value,'绘画');
+    const cleared=await call(h,'clearPersonalMemory',{...body,version:updated.body.data.version});
+    assert.equal(cleared.body.ok,true);assert.equal(cleared.body.data.entries.length,0);
+    const disk=JSON.parse(fs.readFileSync(path.join(h.dir,'qq-group-bot-data','memory.json'),'utf8'));
+    assert.equal(disk.accounts['123456789']['90001'].profiles['20002'].entries.length,0);
+    assert.equal(disk.accounts['123456789']['90001'].raw[0].text,'我喜欢原神');
+  } finally {h.close();}
+});
+
+test('authenticated config saves visual provider separately and rejects incomplete activation', async () => {
+  const h=harness();
+  try {
+    const before=await call(h,'getState');
+    assert.equal(before.body.data.vision.enabled,false);
+    const bad=await call(h,'save',{config:{...initial,visionEnabled:true}});
+    assert.equal(bad.body.ok,false);assert.equal(bad.body.error.field,'visionModelId');
+    const next=await call(h,'save',{config:{...initial,visionEnabled:true,visionModelProvider:'vision-provider',visionModelId:'vision-model',personalMemoryEnabled:false,moodEnabled:false}});
+    assert.equal(next.body.ok,true,JSON.stringify(next.body));
+    assert.equal(next.body.data.vision.enabled,true);
+    assert.equal(next.body.data.vision.configured,true);
+    assert.equal(h.values.visionModelProvider,'vision-provider');
+    assert.equal(h.values.visionModelId,'vision-model');
+    assert.equal(h.values.modelProvider,'');
+    assert.equal(h.values.personalMemoryEnabled,false);
+    assert.equal(h.values.moodEnabled,false);
+    const legacy={...initial};delete legacy.visionEnabled;delete legacy.visionModelProvider;delete legacy.visionModelId;delete legacy.personalMemoryEnabled;delete legacy.moodEnabled;
+    const legacySave=await call(h,'save',{config:legacy});
+    assert.equal(legacySave.body.ok,true);assert.equal(legacySave.body.data.vision.enabled,true);
+    assert.equal(legacySave.body.data.config.personalMemoryEnabled,false);
+  } finally {h.close();}
 });

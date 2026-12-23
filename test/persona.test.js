@@ -9,11 +9,11 @@ test('reply prompts layer persona under fixed rules and offer silence only for o
   try {
     await h.runtime.start();
     h.event({ messageId: 2001, text: '小深，在吗' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 2002, text: '今天有点累' });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ userId: '20003', nickname: '小红', messageId: 2003, text: '晚上吃点什么好' });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && ![...h.runtime.groupStates.values()].some(state => state.busy));
 
     const [direct, followup, ordinary] = h.model.replyCalls();
     for (const call of [direct, followup, ordinary]) {
@@ -127,7 +127,7 @@ test('an ordinary generation that chooses silence still releases the group for a
     assert.doesNotMatch(model.replyCalls()[1].system, /\[不接话\]/);
     assert.equal(gateway.sent.length, 0);
     pending[1].resolve('我觉得还行。');
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     await waitFor(() => state.busy === false);
 
     assert.deepEqual(gateway.sent[0].message, [{ type: 'text', data: { text: '我觉得还行。' } }]);
@@ -164,7 +164,7 @@ test('direct mentions and follow-ups never accept the silence marker as a reply'
     h.runtime.dismissError();
     mode = 'reply';
     h.event({ messageId: 2302, at: true, text: ' 再问一次' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     const state = h.runtime.groupStates.get('90001');
     assert.equal(state.chatSession.remaining, 3);
     assert.equal(h.runtime.lastError, null);
@@ -184,7 +184,7 @@ test('direct mentions and follow-ups never accept the silence marker as a reply'
     // The marker is a control signal only when it is the whole output; quoting it inside a real reply is still allowed outside ordinary chiming.
     mode = 'quote';
     h.event({ messageId: 2304, text: '那 [不接话] 是什么意思' });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(model.replyCalls().length, 4);
     assert.match(model.replyCalls()[3].user, /正在和对方继续聊天/);
     assert.deepEqual(gateway.sent[1].message, [{ type: 'text', data: { text: '这是我在解释[不接话]的意思。' } }]);
@@ -194,7 +194,7 @@ test('direct mentions and follow-ups never accept the silence marker as a reply'
     // The invalid follow-up consumed one allowance under the existing rule; the remaining one still works and clears any error.
     mode = 'reply';
     h.event({ messageId: 2305, text: '那再说一句' });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(model.replyCalls().length, 5);
     assert.equal(state.chatSession.remaining, 0);
     assert.equal(h.runtime.lastError, null);

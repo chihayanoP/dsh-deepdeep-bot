@@ -22,7 +22,7 @@ test('whitelist gate: inactive groups never reach model or outbound, active dire
     assert.equal(h.storage.snapshot('10001').length, 0);
 
     h.event({ groupId: '90001', messageId: 3, at: true, text: ' 今天好安静' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.model.replyCalls().length, 1);
     const sent = gateway.sent[0];
     assert.equal(String(sent.group_id), '90001');
@@ -46,10 +46,10 @@ test('wake names: configured primary and alias match text, case-insensitive, wit
   try {
     await h.runtime.start();
     h.event({ text: '小深，你觉得呢？', messageId: 11 });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.match(h.model.replyCalls()[0].user, /文字叫名字/);
     h.event({ text: 'deepPal 在吗', messageId: 12 });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.model.replyCalls().length, 2);
     // Plain text containing QQ number is ordinary, not direct; probability is zero.
     h.event({ text: '10001 是什么号码', messageId: 13 });
@@ -81,7 +81,7 @@ test('ordinary roll, cooldown, hourly cap count only ordinary replies, while dir
     assert.equal(gateway.sent.length, 0);
     roll = 0.1;
     h.event({ text: '随便聊聊二', messageId: 22 });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && !h.runtime.groupStates.get('90001')?.busy);
     assert.equal(h.model.replyCalls().length, 1);
     // Within cooldown: ordinary message is rejected even when random would trigger; no model call is consumed.
     roll = 0;
@@ -90,12 +90,12 @@ test('ordinary roll, cooldown, hourly cap count only ordinary replies, while dir
     assert.equal(h.model.replyCalls().length, 1);
     // Direct mention bypasses cooldown and does not consume the ordinary hourly slot.
     h.event({ text: '小深，你在吗', messageId: 24 });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && !h.runtime.groupStates.get('90001')?.busy);
     assert.equal(h.model.replyCalls().length, 2);
     h.clock.advance(61_000);
     // Cooldown has passed; only one ordinary reply was actually sent (the direct reply does not consume the ordinary allowance), so a second ordinary is allowed.
     h.event({ text: '冷却后的普通消息', messageId: 25 });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && !h.runtime.groupStates.get('90001')?.busy);
     assert.equal(h.model.replyCalls().length, 3);
     h.clock.advance(61_000);
     // Both ordinary slots are now used up within the same hour; the ordinary message is rejected.
@@ -104,7 +104,7 @@ test('ordinary roll, cooldown, hourly cap count only ordinary replies, while dir
     assert.equal(h.model.replyCalls().length, 3);
     // Direct mention still gets through while ordinary cap is exhausted.
     h.event({ messageId: 27, at: true, text: ' 再点名' });
-    await waitFor(() => gateway.sent.length === 4);
+    await waitFor(() => gateway.sent.length === 4 && !h.runtime.groupStates.get('90001')?.busy);
     assert.equal(h.model.replyCalls().length, 4);
   } finally { await h.cleanup(); }
 });
@@ -133,7 +133,7 @@ test('busy direct mentions coalesce into at most one follow-up, keeping only the
     assert.match(triggerTail, /小深第三次|文字叫名字/);
     assert.doesNotMatch(triggerTail, /小深第二次/);
     pending[1].resolve('再回合并后的最新一句。');
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     await delay(60);
     assert.equal(model.replyCalls().length, 2);
     assert.equal(gateway.sent.length, 2);
@@ -201,7 +201,7 @@ test('invalid model output, model failure and outbound failure are reported and 
     // Next successful generation clears the previous generation error.
     mode = 'ok';
     h.event({ messageId: 54, text: '小深四' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.runtime.lastError, null);
     // Gateway rejects send: show error, do not retry.
     gateway.sendHandler = () => ({ status: 'failed', retcode: 1200, data: { message: '模拟风控拒绝' } });

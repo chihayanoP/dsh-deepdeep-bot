@@ -134,7 +134,7 @@ test('bot runtime uses the pinned model for replies and memory summaries, then a
     assert.equal(harness.runtime.snapshot().runtime.modelIssue, null);
 
     harness.event({ text: '小深 在吗', messageId: 101 });
-    await waitFor(() => gateway.sent.length === 1, { label: 'first pinned reply' });
+    await waitFor(() => gateway.sent.length === 1 && ![...harness.runtime.groupStates.values()].some(state => state.busy), { label: 'first pinned reply' });
     assert.deepEqual(harness.model.replyCalls()[0].selection, { provider: 'sili', model: 'Qwen/Qwen3-8B' });
 
     harness.event({ text: '路过的一条普通消息', userId: 20003, nickname: '小红', messageId: 102 });
@@ -147,7 +147,7 @@ test('bot runtime uses the pinned model for replies and memory summaries, then a
     assert.equal(harness.runtime.modelLabel, 'deepseek-account / deepseek-flash');
     assert.equal(harness.runtime.modelSource, 'fixed');
     harness.event({ text: '小深 换个模型', messageId: 103 });
-    await waitFor(() => gateway.sent.length === 2, { label: 'reply after live model switch' });
+    await waitFor(() => gateway.sent.length === 2 && ![...harness.runtime.groupStates.values()].some(state => state.busy), { label: 'reply after live model switch' });
     assert.deepEqual(harness.model.replyCalls()[1].selection, { provider: 'deepseek-account', model: 'deepseek-flash' });
 
     harness.runtime.applyConfig({ ...harness.runtime.config, modelProvider: '', modelId: '' });
@@ -155,7 +155,7 @@ test('bot runtime uses the pinned model for replies and memory summaries, then a
     assert.equal(harness.runtime.modelLabel, 'fake-provider / fake-model');
     assert.equal(harness.runtime.modelSource, 'default');
     harness.event({ text: '小深 回到默认', messageId: 104 });
-    await waitFor(() => gateway.sent.length === 3, { label: 'reply after returning to Harness default' });
+    await waitFor(() => gateway.sent.length === 3 && ![...harness.runtime.groupStates.values()].some(state => state.busy), { label: 'reply after returning to Harness default' });
     assert.equal(harness.model.replyCalls()[2].selection, undefined);
   } finally {
     await harness.cleanup();

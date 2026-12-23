@@ -13,11 +13,11 @@ test('direct mention opens a follow-up chat only for that caller; follow-ups ski
     assert.equal(h.model.replyCalls().length, 0);
 
     h.event({ messageId: 1002, at: true, text: ' 在吗' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.match(h.model.replyCalls()[0].user, /直接点名你/);
 
     h.event({ messageId: 1003, text: '今天加班到好晚' });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     const firstFollowUp = h.model.replyCalls()[1];
     assert.match(firstFollowUp.user, /正在和对方继续聊天/);
     assert.doesNotMatch(firstFollowUp.user, /直接点名你/);
@@ -36,7 +36,7 @@ test('direct mention opens a follow-up chat only for that caller; follow-ups ski
     assert.equal(h.model.replyCalls().length, 2);
 
     h.event({ messageId: 1006, text: '那你说我该怎么办' });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.model.replyCalls().length, 3);
     assert.match(h.model.replyCalls()[2].user, /正在和对方继续聊天/);
 
@@ -63,20 +63,20 @@ test('every reply from the caller slides the window forward; silence past the wi
   try {
     await h.runtime.start();
     h.event({ messageId: 1101, text: '小深，陪我聊聊' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
 
     h.clock.advance(40_000);
     h.event({ messageId: 1102, text: '最近总睡不着' });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
 
     // Without sliding renewal the original window would have closed at t=60s.
     h.clock.advance(55_000);
     h.event({ messageId: 1103, text: '白天又很困' });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && ![...h.runtime.groupStates.values()].some(state => state.busy));
 
     h.clock.advance(54_000);
     h.event({ messageId: 1104, text: '有什么办法吗' });
-    await waitFor(() => gateway.sent.length === 4);
+    await waitFor(() => gateway.sent.length === 4 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.model.replyCalls().length, 4);
 
     h.clock.advance(61_000);
@@ -86,10 +86,10 @@ test('every reply from the caller slides the window forward; silence past the wi
     assert.equal(h.model.replyCalls().length, 4);
 
     h.event({ messageId: 1106, text: '小深，你还在吗' });
-    await waitFor(() => gateway.sent.length === 5);
+    await waitFor(() => gateway.sent.length === 5 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.match(h.model.replyCalls()[4].user, /直接点名你/);
     h.event({ messageId: 1107, text: '那再听我说两句' });
-    await waitFor(() => gateway.sent.length === 6);
+    await waitFor(() => gateway.sent.length === 6 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.match(h.model.replyCalls()[5].user, /正在和对方继续聊天/);
   } finally { await h.cleanup(); }
 });
@@ -100,11 +100,11 @@ test('each wake grants a bounded follow-up budget; only a new direct call resets
   try {
     await h.runtime.start();
     h.event({ messageId: 1201, text: '小深，在吗' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1202, text: '我想问个事' });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1203, text: '就是关于明天的安排' });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1204, text: '你怎么不说话' });
     await delay(60);
     assert.equal(gateway.sent.length, 3);
@@ -113,12 +113,12 @@ test('each wake grants a bounded follow-up budget; only a new direct call resets
 
     // The window is still open, but a fresh direct call resets the allowance.
     h.event({ messageId: 1205, text: '小深小深' });
-    await waitFor(() => gateway.sent.length === 4);
+    await waitFor(() => gateway.sent.length === 4 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.match(h.model.replyCalls()[3].user, /直接点名你/);
     h.event({ messageId: 1206, text: '第一句' });
-    await waitFor(() => gateway.sent.length === 5);
+    await waitFor(() => gateway.sent.length === 5 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1207, text: '第二句' });
-    await waitFor(() => gateway.sent.length === 6);
+    await waitFor(() => gateway.sent.length === 6 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1208, text: '第三句' });
     await delay(60);
     assert.equal(gateway.sent.length, 6);
@@ -137,7 +137,7 @@ test('a failed follow-up is reported without retry and still consumes one allowa
   try {
     await h.runtime.start();
     h.event({ messageId: 1251, text: '小深，在吗' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1252, text: '我跟你说个事' });
     await waitFor(() => h.runtime.lastError?.kind === 'model');
     assert.match(h.runtime.lastError.message, /模拟续聊模型失败/);
@@ -151,10 +151,10 @@ test('a failed follow-up is reported without retry and still consumes one allowa
     assert.equal(h.runtime.lastError, null);
 
     h.event({ messageId: 1254, text: '小深，重新叫你一次' });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.match(h.model.replyCalls()[2].user, /直接点名你/);
     h.event({ messageId: 1255, text: '现在可以继续了' });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.runtime.lastError, null);
   } finally { await h.cleanup(); }
 });
@@ -184,7 +184,7 @@ test('busy groups coalesce follow-ups, let the latest direct caller take over, a
     assert.match(model.replyCalls()[1].user, /第一句补充/);
     assert.match(model.replyCalls()[1].user, /第二句补充/);
     pending[1].resolve('我听着呢。');
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     await delay(40);
     assert.equal(pending.length, 2);
     assert.equal(state().chatSession.remaining, 4);
@@ -220,7 +220,7 @@ test('busy groups coalesce follow-ups, let the latest direct caller take over, a
     assert.match(bFollowUp, /正在和对方继续聊天/);
     assert.match(bFollowUp, /你看到了吗/);
     pending[4].resolve('别急，我帮你看看。');
-    await waitFor(() => gateway.sent.length === 5);
+    await waitFor(() => gateway.sent.length === 5 && ![...h.runtime.groupStates.values()].some(state => state.busy));
 
     h.event({ messageId: 1310, text: '我这边还是不行' });
     await delay(50);
@@ -231,7 +231,7 @@ test('busy groups coalesce follow-ups, let the latest direct caller take over, a
     await waitFor(() => pending.length === 6);
     assert.match(model.replyCalls()[5].user, /正在和对方继续聊天/);
     pending[5].resolve('不客气。');
-    await waitFor(() => gateway.sent.length === 6);
+    await waitFor(() => gateway.sent.length === 6 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     assert.equal(h.model.replyCalls().length, 6);
   } finally { await h.cleanup(); }
 });
@@ -242,9 +242,9 @@ test('stop/restart and editing follow-up settings end active chat; zero disables
   try {
     await h.runtime.start();
     h.event({ messageId: 1401, text: '小深，在吗' });
-    await waitFor(() => gateway.sent.length === 1);
+    await waitFor(() => gateway.sent.length === 1 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1402, text: '陪我聊会' });
-    await waitFor(() => gateway.sent.length === 2);
+    await waitFor(() => gateway.sent.length === 2 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.runtime.stop();
     const restarted = await h.runtime.start();
     assert.equal(restarted.ok, true, JSON.stringify(restarted.error));
@@ -254,9 +254,9 @@ test('stop/restart and editing follow-up settings end active chat; zero disables
     assert.equal(h.model.replyCalls().length, 2);
 
     h.event({ messageId: 1404, text: '小深，再出来' });
-    await waitFor(() => gateway.sent.length === 3);
+    await waitFor(() => gateway.sent.length === 3 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1405, text: '刚说到哪了' });
-    await waitFor(() => gateway.sent.length === 4);
+    await waitFor(() => gateway.sent.length === 4 && ![...h.runtime.groupStates.values()].some(state => state.busy));
 
     h.runtime.applyConfig({ ...h.runtime.config, chatWindowSeconds: 0 });
     assert.equal(h.runtime.groupStates.get('90001').chatSession, null);
@@ -264,16 +264,16 @@ test('stop/restart and editing follow-up settings end active chat; zero disables
     await delay(60);
     assert.equal(gateway.sent.length, 4);
     h.event({ messageId: 1407, text: '小深？' });
-    await waitFor(() => gateway.sent.length === 5);
+    await waitFor(() => gateway.sent.length === 5 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1408, text: '还是继续说' });
     await delay(60);
     assert.equal(gateway.sent.length, 5);
 
     h.runtime.applyConfig({ ...h.runtime.config, chatWindowSeconds: 300, chatMaxReplies: 1 });
     h.event({ messageId: 1409, text: '小深，重新开始' });
-    await waitFor(() => gateway.sent.length === 6);
+    await waitFor(() => gateway.sent.length === 6 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1410, text: '第一条续聊' });
-    await waitFor(() => gateway.sent.length === 7);
+    await waitFor(() => gateway.sent.length === 7 && ![...h.runtime.groupStates.values()].some(state => state.busy));
     h.event({ messageId: 1411, text: '第二条应该被拦下' });
     await delay(60);
     assert.equal(gateway.sent.length, 7);
